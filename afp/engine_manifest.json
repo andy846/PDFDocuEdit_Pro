@@ -1,0 +1,10 @@
+{
+  "protocol_version": 1,
+  "engine_repository": "andy846/AFP-Production-Studio",
+  "engine_revision": "3de9f92b781e894a7df78517457a4da8c0f49e1e",
+  "python_version": "3.12.14",
+  "runtime_status": "development_only_not_frozen_validated",
+  "fidelity": "preview_not_production_validated",
+  "engine_location": "sibling_D_drive_development_repository",
+  "production_authorization": false
+}

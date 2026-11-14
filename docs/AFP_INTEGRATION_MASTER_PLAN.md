@@ -1,6 +1,6 @@
 # PDFDocuEdit Pro + AFP Production Studio 整合可行性及實施總計劃
 
-> 狀態：已獲批准執行 P0–P4，P0 基線核對進行中；尚未實作 AFP UI／engine 整合。
+> 狀態：已獲批准執行 P0–P4；P0 本機 Windows 基線及 P1 headless engine 已完成驗證，P2 隔離程序接線進行中；尚未接入 AFP UI。
 > 研究基準：2026-11-13；擁有人修訂：2026-11-14。
 > 授權範圍：依計劃開發獨立 Windows AFP Studio 至內部 UAT；P5 及後續互動仍須另批。不推送、不合併、不發布、不提升公開版本。
 
@@ -12,7 +12,7 @@
 
 **需求依據：**擁有人提供的《Comprehensive Integration Feasibility & Implementation Plan》，以及 2026-11-14「先開測試分支，新增獨立 AFP Studio，穩定後逐步互動」指示。後者取代先前計劃中沿用 main、不建立分支的安排。
 
-**實施授權補錄：**2026-11-14 擁有人回覆「那依照計劃進行」，開始 P0–P4；本機工作區仍為 D 槽測試分支。AFP 原始碼其後在 Downloads 找到，版本與上述基準一致，追蹤檔案未修改；客戶資料目錄不讀取。AFP 後續開發位置須在複製／搬移前確認，不能把研究時計劃中的未知路徑當作已完成遷移。
+**實施授權補錄：**2026-11-14 擁有人回覆「那依照計劃進行」，開始 P0–P4；本機工作區仍為 D 槽測試分支。AFP 原始碼其後在 Downloads 找到，版本與上述基準一致；擁有人批准複製 Git 來源及歷史至 `D:\Python_Project\AFP-Production-Studio`。399 個追蹤檔案已核對 SHA-256，C 槽原目錄及客戶資料未動。P0 見 [基線記錄](AFP_INTEGRATION_P0_BASELINE.md)，P1 見 [headless 驗證記錄](AFP_INTEGRATION_P1_HEADLESS.md)。
 
 ## 1. 執行摘要與 Go／No-Go 建議
 

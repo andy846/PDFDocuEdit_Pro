@@ -40,7 +40,7 @@ private-auth = ["supabase==2.32.0", "keyring==25.7.0"]
 py-modules = ["main", "PDFdocuEdit_Pro", "launcher"]
 
 [tool.setuptools.packages.find]
-include = ["auth*", "core*", "ui*", "styles*", "updates*", "composition*", "workflow*"]
+include = ["auth*", "core*", "ui*", "styles*", "updates*", "composition*", "workflow*", "afp*"]
 exclude = ["backup*", "tests*"]
 
 [tool.pytest.ini_options]

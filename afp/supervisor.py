@@ -1,0 +1,308 @@
+"""Qt owns AFP sessions/processes; AFP engine modules never enter the host."""
+from __future__ import annotations
+
+import os
+import sys
+import threading
+from pathlib import Path
+
+from PyQt6.QtCore import QObject, QProcess, QProcessEnvironment, QRunnable, QThreadPool, QTimer, pyqtSignal
+
+from .contracts import FrameDecoder, ProtocolError, encode, envelope, validate
+from .publication import OutputGuard
+from .resources import AGGREGATE_LIMIT, WindowsJob, private_bytes
+from .snapshot import Snapshot, local_file
+
+
+class _Prepared(QObject):
+    done = pyqtSignal(object, object)
+
+
+class _Prepare(QRunnable):
+    def __init__(self, session, parent):
+        super().__init__()
+        self.source, self.parent = session.source, parent
+        self.cancel, self.signals = session._prepare_cancel, session._prepared
+        self.form_defs = session.options.get("form_defs", ())
+
+    def run(self):
+        def check():
+            if self.cancel.is_set():
+                raise InterruptedError("AFP preparation cancelled.")
+        try:
+            snapshot = Snapshot.create(self.source, self.parent, check_cancelled=check, form_defs=self.form_defs)
+        except Exception as error:
+            self.signals.done.emit(None, type(error).__name__)
+        else:
+            self.signals.done.emit(snapshot, None)
+
+
+class Session(QObject):
+    changed = pyqtSignal()
+    result = pyqtSignal(str, dict)
+    progress = pyqtSignal(float, str)
+
+    def __init__(self, supervisor, source, options):
+        super().__init__(supervisor)
+        self.supervisor, self.source, self.options = supervisor, source, options
+        self.state, self.error = "preparing", ""
+        self.snapshot, self.handle, self.process, self.job = None, None, None, None
+        self.generation, self.pid = 0, 0
+        self._request, self._queued = None, None
+        self._preparing = False
+        self._prepare_cancel = threading.Event()
+        self._prepared = _Prepared(self)
+        self._prepared.done.connect(self._on_prepared)
+        self.decoder = FrameDecoder()
+        self.cancel_timer = QTimer(self)
+        self.cancel_timer.setSingleShot(True)
+        self.cancel_timer.timeout.connect(self._cancel_timeout)
+        self.deadline_timer = QTimer(self)
+        self.deadline_timer.setSingleShot(True)
+        self.deadline_timer.timeout.connect(lambda: self._fail("AFP task timed out; reopen this document."))
+
+    def _on_prepared(self, snapshot, error):
+        self._preparing = False
+        self.snapshot = snapshot
+        if self.state == "closing":
+            self._cleanup()
+        elif error:
+            self._fail("AFP snapshot preparation failed or was cancelled: " + error)
+        else:
+            self.supervisor.outputs.register(id(self), [self.source, self.snapshot.path,
+                *self.snapshot.form_defs, *(path for path, _ in self.snapshot.original_signatures)])
+            self.request("open", {**self.options, "form_defs": [path.name for path in snapshot.form_defs]})
+
+    def request(self, operation, payload):
+        if self.state in {"closing", "closed", "failed"} or self._request or self._queued:
+            raise ValueError("AFP session is unavailable or already running a task.")
+        if self.snapshot is None:
+            raise ValueError("AFP source preparation has not completed.")
+        self._queued = envelope(self.snapshot.session_id, self.generation, self.snapshot.sha256, operation, payload)
+        self.state = "queued"
+        self.changed.emit()
+        self.supervisor._pump()
+
+    def _begin(self):
+        self._request, self._queued = self._queued, None
+        self.state = "busy"
+        self.deadline_timer.start(900000)
+        self.changed.emit()
+        if self.process is not None:
+            self._write()
+            return
+        program, arguments, environment = self.supervisor.command(self.snapshot)
+        self.process = QProcess(self)
+        self.process.setProcessEnvironment(environment)
+        self.process.setWorkingDirectory(str(Path(__file__).resolve().parents[1]))
+        self.process.setProgram(program)
+        self.process.setArguments(arguments)
+        self.process.started.connect(self._started)
+        self.process.readyReadStandardOutput.connect(self._read)
+        # Discard legacy diagnostics (which may include customer content), not into a product log.
+        self.process.readyReadStandardError.connect(lambda: self.process.readAllStandardError())
+        self.process.finished.connect(self._finished)
+        self.process.errorOccurred.connect(self._process_error)
+        self.process.start()
+
+    def _started(self):
+        self.pid = int(self.process.processId())
+        try:
+            self.job = WindowsJob(self.pid)
+            if self.state == "closing":
+                self.process.closeWriteChannel()
+            else:
+                self._write()
+        except OSError:
+            self._fail("AFP worker isolation could not be established.")
+
+    def _write(self):
+        try:
+            message = encode(self._request)
+            if self.process.write(message) != len(message):
+                self._fail("AFP worker control pipe is unavailable.")
+        except (ValueError, OSError):
+            self._fail("AFP request exceeds the supported control limits.")
+
+    def _read(self):
+        try:
+            frames = self.decoder.feed(bytes(self.process.readAllStandardOutput()))
+            for frame in frames:
+                if self.state in {"closing", "closed", "failed"}:
+                    continue
+                validate(frame, session_id=self.snapshot.session_id, generation=self.generation,
+                         source_sha256=self.snapshot.sha256)
+                if self._request is None or frame["request_id"] != self._request["request_id"] or frame["operation"] != self._request["operation"]:
+                    raise ProtocolError("Unrelated AFP worker callback.")
+                kind, payload, operation = frame["kind"], frame["payload"], frame["operation"]
+                if kind == "progress":
+                    self.progress.emit(float(payload.get("fraction", 0)), str(payload.get("message", ""))[:160])
+                elif kind in {"result", "error"}:
+                    self.cancel_timer.stop()
+                    self.deadline_timer.stop()
+                    self._request = None
+                    self.state = "ready"
+                    if kind == "result":
+                        if operation == "open":
+                            self.handle = payload
+                        self.result.emit(operation, payload)
+                    else:
+                        self.error = str(payload.get("message", "AFP operation failed."))[:300]
+                        if operation == "open":
+                            self.state = "failed"
+                        self.result.emit("error", {**payload, "operation": operation})
+                    self.changed.emit()
+                    self.supervisor._pump()
+                else:
+                    raise ProtocolError("Invalid AFP callback kind.")
+        except (ValueError, TypeError, OSError):
+            self._fail("AFP worker returned an invalid or stale response.")
+
+    def cancel(self):
+        if self._preparing:
+            self._prepare_cancel.set()
+        if self._queued:
+            self._queued = None
+            self.state = "ready" if self.handle else "failed"
+            self.error = "AFP task cancelled."
+            self.changed.emit()
+        if self._request and self.snapshot:
+            (self.snapshot.directory / (self._request["request_id"] + ".cancel")).write_bytes(b"cancel")
+            self.cancel_timer.start(5000)
+
+    def _cancel_timeout(self):
+        if self.state == "closing":
+            self._kill()
+        elif self._request:
+            self._fail("AFP task did not stop within five seconds; reopen this document.")
+
+    def _process_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self._fail("AFP runtime could not be started.")
+            if self.state == "closing":
+                self._cleanup()
+
+    def _finished(self, *args):
+        self.pid = 0
+        if self.job:
+            self.job.close()
+            self.job = None
+        if self.state == "closing":
+            self._cleanup()
+        elif self.state != "failed":
+            self._fail("AFP worker stopped unexpectedly; other workspaces are unaffected.")
+
+    def _kill(self):
+        if self.job:
+            self.job.close()
+            self.job = None
+        if self.process and self.process.state() != QProcess.ProcessState.NotRunning:
+            self.process.kill()
+
+    def _fail(self, message):
+        if self.state in {"closed", "closing"}:
+            return
+        self.error, self.state = message, "failed"
+        self._request, self._queued = None, None
+        self.deadline_timer.stop()
+        self.cancel_timer.stop()
+        self._kill()
+        self.changed.emit()
+        self.supervisor._pump()
+
+    def close(self):
+        if self.state in {"closed", "closing"}:
+            return
+        self.cancel()
+        self.state = "closing"
+        self.generation += 1
+        self._queued = None
+        self.deadline_timer.stop()
+        self.changed.emit()
+        if self.process and self.process.state() != QProcess.ProcessState.NotRunning:
+            self.process.closeWriteChannel()
+            self.cancel_timer.start(5000)
+        elif not self._preparing:
+            self._cleanup()
+
+    def _cleanup(self):
+        self.cancel_timer.stop()
+        if self.snapshot:
+            try:
+                self.snapshot.cleanup()
+            except (ValueError, OSError):
+                self.error = "AFP temporary files retained: ownership or cleanup could not be verified."
+        self.state = "closed"
+        self._request, self._queued = None, None
+        if self in self.supervisor.sessions:
+            self.supervisor.sessions.remove(self)
+        self.supervisor.outputs.remove(id(self))
+        self.changed.emit()
+        self.supervisor.changed.emit()
+        self.supervisor._pump()
+        self.deleteLater()
+
+
+class Supervisor(QObject):
+    changed = pyqtSignal()
+
+    def __init__(self, directory, parent=None):
+        super().__init__(parent)
+        self.directory = Path(directory)
+        self.sessions = []
+        self.closing = False
+        self.outputs = OutputGuard()
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(2)
+
+    def command(self, snapshot):
+        if getattr(sys, "frozen", False):
+            raise ValueError("AFP frozen runtime has not been packaged and validated.")
+        root = Path(__file__).resolve().parents[1]
+        engine = root.parent / "AFP-Production-Studio"
+        program = engine / ".venv-dev/Scripts/python.exe"
+        if not program.is_file():
+            raise ValueError("Independent D-drive AFP development runtime is unavailable.")
+        environment = QProcessEnvironment.systemEnvironment()
+        environment.insert("PYTHONPATH", os.pathsep.join([str(root), str(engine / "backend"), str(engine / "backend/vendor/readafp/src")]))
+        environment.insert("PYTHONIOENCODING", "utf-8")
+        return str(program), ["-m", "afp.worker_entry", str(snapshot.directory), snapshot.session_id, snapshot.sha256], environment
+
+    def open(self, source, options=None):
+        if self.closing or len(self.sessions) >= 4:
+            raise ValueError("Close an AFP document first; at most four may be open.")
+        session = Session(self, local_file(source), options or {})
+        self.outputs.register(id(session), [session.source, *session.options.get("form_defs", ())])
+        self.sessions.append(session)
+        self._prepare(session)
+        self.changed.emit()
+        return session
+
+    def _prepare(self, session):
+        session._preparing = True
+        self.pool.start(_Prepare(session, self.directory))
+
+    def private_bytes(self):
+        return sum(private_bytes(session.pid) for session in self.sessions if session.pid)
+
+    def _pump(self):
+        if self.closing:
+            return
+        active = sum(session._request is not None for session in self.sessions)
+        for session in list(self.sessions):
+            if active >= 2:
+                break
+            if session._queued is not None:
+                if self.private_bytes() >= AGGREGATE_LIMIT:
+                    session._fail("AFP memory admission limit reached; close another AFP document.")
+                    continue
+                try:
+                    session._begin()
+                    active += 1
+                except (ValueError, OSError):
+                    session._fail("AFP development runtime is unavailable or not validated.")
+
+    def shutdown(self):
+        self.closing = True
+        for session in list(self.sessions):
+            session.close()
