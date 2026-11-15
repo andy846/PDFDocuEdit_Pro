@@ -1,6 +1,7 @@
 """Atomic report publication with a single host-wide AFP source guard."""
 from __future__ import annotations
 
+import hashlib
 import os
 import tempfile
 import threading
@@ -38,7 +39,8 @@ class OutputGuard:
                 ):
                     raise ValueError("Report destination is an open AFP source or resource.")
 
-    def publish(self, staged, target, *, overwrite=False, check_cancelled=_check, check_sources=_check):
+    def publish(self, staged, target, *, overwrite=False, check_cancelled=_check, check_sources=_check,
+                expected_sha256=None, expected_size=None, publish=None):
         staged, target = local_file(staged), Path(target)
         if type(overwrite) is not bool:
             raise ValueError("Explicit report replacement confirmation is required.")
@@ -51,23 +53,34 @@ class OutputGuard:
         try:
             fd, name = tempfile.mkstemp(prefix=".afp-publish-", dir=target.parent)
             temporary = Path(name)
+            digest, size = hashlib.sha256(), 0
             with staged.open("rb") as source, os.fdopen(fd, "wb") as output:
                 while chunk := source.read(1024 * 1024):
                     check_cancelled()
                     output.write(chunk)
+                    digest.update(chunk)
+                    size += len(chunk)
                 output.flush()
                 os.fsync(output.fileno())
+            if (expected_sha256 is not None and digest.hexdigest() != expected_sha256 or
+                    expected_size is not None and size != expected_size):
+                raise ValueError("AFP report artifact changed before publication.")
             with self._lock:
                 self._validate(target)
                 check_cancelled()
                 check_sources()
-                if overwrite:
-                    os.replace(temporary, target)
-                elif os.name == "nt":
-                    os.rename(temporary, target)  # Windows refuses an existing destination.
+                def commit():
+                    if overwrite:
+                        os.replace(temporary, target)
+                    elif os.name == "nt":
+                        os.rename(temporary, target)  # Windows refuses an existing destination.
+                    else:
+                        os.link(temporary, target)
+                        temporary.unlink()
+                if publish is None:
+                    commit()
                 else:
-                    os.link(temporary, target)
-                    temporary.unlink()
+                    publish(commit)
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)

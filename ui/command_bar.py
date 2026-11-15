@@ -324,7 +324,7 @@ class CommandBar(QWidget):
             menu.addMenu(self._settings_menu)
         self._main_menu_button.setMenu(menu)
         self._main_menu_button.setEnabled(bool(menu.actions()))
-        self._more.setMenu(menu if self._mode == WorkspaceMode.DESIGNER else self._pdf_more_menu)
+        self._more.setMenu(self._pdf_more_menu if self._mode == WorkspaceMode.PDF else menu)
 
     def add_settings_action(self, action: QAction) -> None:
         """Keep optional application actions beside settings across mode changes."""
@@ -409,7 +409,8 @@ class CommandBar(QWidget):
         width = self.width()
         pdf = self._mode == WorkspaceMode.PDF
         if self._designer_action is not None:
-            self.mode_switcher.set_compact(width < 900)
+            threshold = 1200 if WorkspaceMode.AFP in self.mode_switcher.buttons else 900
+            self.mode_switcher.set_compact(width < threshold)
             width -= self.mode_switcher.sizeHint().width() + S.XS
         for button in (self._panel, self._open, self._save, self._undo):
             button.setVisible(pdf and width >= 420)

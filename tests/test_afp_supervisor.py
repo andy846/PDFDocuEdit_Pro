@@ -1,11 +1,14 @@
 """Owned native workers remain separate from editor sessions and close cleanly."""
+import os
 import time
 
 import pytest
 from PyQt6.QtCore import QCoreApplication, QEvent
 
 from afp.supervisor import Session, Supervisor
-from tests.test_afp_worker import synthetic
+from tests.test_afp_worker import PYTHON, synthetic
+
+pytestmark = pytest.mark.skipif(os.name != "nt" or not PYTHON.exists(), reason="Independent Windows AFP runtime not provisioned")
 
 
 def wait_for(predicate, timeout=15):
@@ -30,6 +33,7 @@ def test_supervisor_real_open_render_close(qt_application, tmp_path):
         wait_for(lambda current=session: current.state in {"ready", "failed"})
         assert session.state == "ready", session.error
         assert session.handle["page_count"] == 1
+        assert supervisor.private_bytes() > 10 * 1024**2, "Measure the actual engine, not a venv launcher"
         session.request("render", {"page_index0": 0, "dpi": 72})
         wait_for(lambda: any(op == "render" for op, _ in responses) or session.state == "failed")
         assert session.state == "ready", session.error

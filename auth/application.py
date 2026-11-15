@@ -179,6 +179,9 @@ class PrivateApplication(QObject):
                 update.setEnabled(False)
                 update.setToolTip("Internal private build: public updates are disabled.")
         self._refresh_account_action()
+        afp = getattr(getattr(self.viewer, "_mode_controller", None), "afp_host", None)
+        if afp:
+            afp.set_access(True)
         self.viewer.setEnabled(self.ready)
         manager = getattr(self.viewer, "document_windows", None)
         if manager:
@@ -214,6 +217,9 @@ class PrivateApplication(QObject):
             self.viewer._pending_searches.clear()
             self.viewer._cancel_tasks()
             controller = getattr(self.viewer, "_mode_controller", None)
+            afp = getattr(controller, "afp_host", None)
+            if afp:
+                afp.set_access(False)
             host = getattr(controller, "host", None)
             for project in host.projects if host else []:
                 for name in ("timer", "preview_timer"):

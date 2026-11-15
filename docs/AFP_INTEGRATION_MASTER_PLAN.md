@@ -1,6 +1,6 @@
 # PDFDocuEdit Pro + AFP Production Studio 整合可行性及實施總計劃
 
-> 狀態：已獲批准執行 P0–P4；P0 本機 Windows 基線及 P1 headless engine 已完成驗證，P2 隔離程序接線進行中；尚未接入 AFP UI。
+> 狀態：P0–P2 已完成本機 Windows 軟件驗證；P3/P4 獨立 AFP Studio 內部候選已接入並通過回歸，待擁有人 UAT。完整結果見 [交付記錄](AFP_INTEGRATION_MVP_REVIEW.md)。公開發布及 P5+ gate 未開放。
 > 研究基準：2026-11-13；擁有人修訂：2026-11-14。
 > 授權範圍：依計劃開發獨立 Windows AFP Studio 至內部 UAT；P5 及後續互動仍須另批。不推送、不合併、不發布、不提升公開版本。
 

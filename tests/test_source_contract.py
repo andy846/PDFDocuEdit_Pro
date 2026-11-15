@@ -13,6 +13,7 @@ ACTIVE = [
     ROOT / "ui",
     ROOT / "styles",
     ROOT / "composition",
+    ROOT / "afp",
 ]
 FORBIDDEN = (
     "PyQt5",

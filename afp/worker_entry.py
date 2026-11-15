@@ -80,13 +80,15 @@ def dispatch(service, handle, root, request, context):
         profile = validate_profile(payload["profile"]) if payload.get("profile") is not None else None
         options = OpenOptions(input_format=payload.get("input_format", "standard"),
                               codepage=payload.get("codepage", "cp500"), profile=profile, form_defs=tuple(paths))
-        handle = service.open_source(SourceSnapshot(local_file(root / "source.afp"), request["source_sha256"]), options, context)
+        original = local_file(payload["original_path"]) if payload.get("original_path") is not None else None
+        handle = service.open_source(SourceSnapshot(local_file(root / "source.afp"), request["source_sha256"], original), options, context)
         return handle, handle.as_dict()
     if handle is None:
         raise ValueError("Open the AFP source before submitting another operation.")
     if operation == "fields":
         result = service.inspect_fields(handle, cursor=payload.get("cursor", 0), limit=payload.get("limit", 100),
                                         page_index0=payload.get("page_index0"))
+        result["page_index0"] = payload.get("page_index0")
     elif operation == "render":
         rendered = service.render_page(handle, payload.get("page_index0"), RenderRequest(payload.get("dpi", 96)), context)
         path = root / (request["request_id"] + ".png")
@@ -103,6 +105,11 @@ def dispatch(service, handle, root, request, context):
     elif operation == "profile":
         profile = validate_profile(payload["profile"]) if payload.get("profile") is not None else None
         result = service.set_profile(handle, profile, context)
+        if payload.get("save") is True and profile is not None:
+            from afpstudio.printer_profiles.store import ProfileStore
+            directory = no_reparse(root / "profiles")
+            ProfileStore(directory).save("active", profile.as_dict())
+            result["profile_artifact"] = artifact(root, directory / "active.json", "application/json", handle.source_sha256)
     elif operation == "report":
         fmt = payload.get("format")
         if fmt not in ("csv", "xlsx"):

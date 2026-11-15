@@ -95,3 +95,39 @@ def test_worker_bootstrap_import_is_lightweight():
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, cwd=ROOT, timeout=10)
     assert result.returncode == 0
     assert json.loads(result.stdout.decode().replace("'", '"')) == []
+
+
+def test_profile_uses_existing_schema_and_store(tmp_path):
+    source = tmp_path / "synthetic.afp"
+    source.write_bytes(synthetic())
+    snapshot = Snapshot.create(source, tmp_path)
+    profile = {"schema_version": "1.0", "printer_profile": "Native test", "media_maps": {}, "rules": []}
+    requests = [envelope(snapshot.session_id, 0, snapshot.sha256, op, payload) for op, payload in
+                [("open", {}), ("profile", {"profile": profile, "save": True}), ("close", {})]]
+    try:
+        result = launch(snapshot, requests)
+        frames = FrameDecoder().feed(result.stdout)
+        answer = next(frame for frame in frames if frame["operation"] == "profile" and frame["kind"] == "result")
+        assert answer["payload"]["profile_name"] == "Native test"
+        data = read_artifact(snapshot.directory, answer["payload"]["profile_artifact"], snapshot.sha256)
+        assert json.loads(data)["printer_profile"] == "Native test"
+    finally:
+        snapshot.cleanup()
+
+
+def test_reports_keep_logical_original_identity(tmp_path):
+    for name in ("Original A.afp", "Original B.afp"):
+        source = tmp_path / name
+        source.write_bytes(synthetic())
+        snapshot = Snapshot.create(source, tmp_path)
+        try:
+            requests = [envelope(snapshot.session_id, 0, snapshot.sha256, op, payload) for op, payload in
+                        [("open", {"original_path": str(source)}), ("report", {"format": "csv"}), ("close", {})]]
+            result = launch(snapshot, requests)
+            frames = FrameDecoder().feed(result.stdout)
+            answer = next(frame for frame in frames if frame["operation"] == "report" and frame["kind"] == "result")
+            text = read_artifact(snapshot.directory, answer["payload"]["artifact"], snapshot.sha256).decode("utf-8-sig")
+            assert name in text
+            assert str(source) in text
+        finally:
+            snapshot.cleanup()

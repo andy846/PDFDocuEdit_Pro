@@ -77,3 +77,39 @@ def test_snapshot_stages_formdefs_and_checks_source_changes(tmp_path):
             snapshot.check_originals()
     finally:
         snapshot.cleanup()
+
+
+def test_changed_report_artifact_is_not_published(tmp_path):
+    staged, target = tmp_path / "staged.csv", tmp_path / "output.csv"
+    staged.write_bytes(b"changed")
+    target.write_bytes(b"keep")
+    with pytest.raises(ValueError):
+        OutputGuard().publish(staged, target, overwrite=True, expected_sha256="0" * 64, expected_size=7)
+    assert target.read_bytes() == b"keep"
+
+
+def test_background_export_rejects_missing_hash_and_revoked_access(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from afp.artifacts import artifact
+    from afp.reports import Export
+    from auth import guard
+    source = tmp_path / "source.afp"
+    source.write_bytes(b"synthetic")
+    snapshot = Snapshot.create(source, tmp_path)
+    staged = snapshot.directory / "report.csv"
+    staged.write_bytes(b"report")
+    target = tmp_path / "output.csv"
+    pane = SimpleNamespace(session=SimpleNamespace(snapshot=snapshot))
+    reference = artifact(snapshot.directory, staged, "text/csv", snapshot.sha256)
+    try:
+        monkeypatch.setattr(guard, "runtime_access", None)
+        task = Export(pane, {**reference, "sha256": None}, target, OutputGuard())
+        task.run()
+        assert not target.exists()
+        monkeypatch.setattr(guard, "runtime_access", False)
+        task = Export(pane, reference, target, OutputGuard())
+        task.run()
+        assert not target.exists()
+    finally:
+        snapshot.cleanup()

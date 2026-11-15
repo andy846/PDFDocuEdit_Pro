@@ -21,6 +21,7 @@ from styles.theme import get_colors
 class WorkspaceMode(StrEnum):
     PDF = "pdf"
     DESIGNER = "designer"
+    AFP = "afp"
 
 
 class ModeSwitcher(QFrame):
@@ -43,7 +44,11 @@ class ModeSwitcher(QFrame):
         row.setSpacing(0)
         self.group = QButtonGroup(self)
         self.buttons = {}
-        for mode, label in ((WorkspaceMode.PDF, "PDF Workspace"), (WorkspaceMode.DESIGNER, "Document Designer")):
+        from afp.enabled import is_enabled as afp_enabled
+        labels = [(WorkspaceMode.PDF, "PDF Workspace"), (WorkspaceMode.DESIGNER, "Document Designer")]
+        if afp_enabled():
+            labels.append((WorkspaceMode.AFP, "AFP Studio"))
+        for mode, label in labels:
             button = QPushButton(label, self)
             button.setCheckable(True)
             button.setAccessibleName(label + " mode")
@@ -80,9 +85,10 @@ class ModeSwitcher(QFrame):
             self.indicator.setGeometry(target)
 
     def set_compact(self, compact):
-        if self.compact != compact:
-            self.compact = compact
-            self._labels()
+        changed = self.compact != compact
+        self.compact = compact
+        self._labels()
+        if changed:
             self.set_mode(self.mode, animate=False)
 
     def set_busy(self, mode, busy):
@@ -92,10 +98,16 @@ class ModeSwitcher(QFrame):
             self._labels()
 
     def _labels(self):
+        labels = {WorkspaceMode.PDF: ("PDF", "PDF Workspace"),
+                  WorkspaceMode.DESIGNER: ("Designer", "Document Designer"),
+                  WorkspaceMode.AFP: ("AFP", "AFP Studio")}
         for mode, button in self.buttons.items():
-            label = ("PDF" if self.compact else "PDF Workspace") if mode == WorkspaceMode.PDF else ("Designer" if self.compact else "Document Designer")
+            compact = self.compact
+            if mode == WorkspaceMode.DESIGNER and self.parentWidget().width() >= 900:
+                compact = False
+            label = labels[mode][0 if compact else 1]
             button.setText(label + (" ●" if self.busy[mode] else ""))
-            button.setToolTip(("PDF Workspace" if mode == WorkspaceMode.PDF else "Document Designer") + (" · Background work is running" if self.busy[mode] else ""))
+            button.setToolTip(labels[mode][1] + (" · Background work is running" if self.busy[mode] else ""))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

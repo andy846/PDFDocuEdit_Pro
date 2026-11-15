@@ -17,6 +17,13 @@ def test_branch_push_selects_relevant_tests_and_smoke() -> None:
     }
 
 
+def test_afp_ui_and_protocol_changes_select_their_gates():
+    result = plan("push", "refs/heads/codex/afp-studio-isolated", ["afp/workspace.py", "afp/contracts.py"])
+    assert result["ui"] == "true"
+    assert result["cross_platform"] == "true"
+    assert "tests/test_afp_workspace.py" in result["focused_tests"]
+
+
 def test_pr_and_merge_use_full_windows_suite_without_unrelated_platform_jobs() -> None:
     for event, ref in (("pull_request", "refs/pull/5/merge"), ("push", "refs/heads/main")):
         result = plan(event, ref, ["installer/PDFDocuEditPro.iss"])

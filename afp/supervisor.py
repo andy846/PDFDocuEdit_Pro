@@ -66,19 +66,26 @@ class Session(QObject):
         self.snapshot = snapshot
         if self.state == "closing":
             self._cleanup()
+        elif not self.supervisor.access_allowed:
+            self._fail("Sign in again before opening this AFP document.")
         elif error:
             self._fail("AFP snapshot preparation failed or was cancelled: " + error)
         else:
             self.supervisor.outputs.register(id(self), [self.source, self.snapshot.path,
                 *self.snapshot.form_defs, *(path for path, _ in self.snapshot.original_signatures)])
-            self.request("open", {**self.options, "form_defs": [path.name for path in snapshot.form_defs]})
+            self.request("open", {**self.options, "form_defs": [path.name for path in snapshot.form_defs],
+                                  "original_path": str(snapshot.original_path)})
 
     def request(self, operation, payload):
+        if not self.supervisor.access_allowed:
+            raise ValueError("Sign in again before starting AFP work.")
         if self.state in {"closing", "closed", "failed"} or self._request or self._queued:
             raise ValueError("AFP session is unavailable or already running a task.")
         if self.snapshot is None:
             raise ValueError("AFP source preparation has not completed.")
-        self._queued = envelope(self.snapshot.session_id, self.generation, self.snapshot.sha256, operation, payload)
+        message = envelope(self.snapshot.session_id, self.generation, self.snapshot.sha256, operation, payload)
+        encode(message)
+        self._queued = message
         self.state = "queued"
         self.changed.emit()
         self.supervisor._pump()
@@ -135,6 +142,15 @@ class Session(QObject):
                 if self._request is None or frame["request_id"] != self._request["request_id"] or frame["operation"] != self._request["operation"]:
                     raise ProtocolError("Unrelated AFP worker callback.")
                 kind, payload, operation = frame["kind"], frame["payload"], frame["operation"]
+                if not self.supervisor.access_allowed:
+                    if kind in {"result", "error"}:
+                        self._request = None
+                        self.deadline_timer.stop()
+                        self.cancel_timer.stop()
+                        self.state = "ready" if self.handle else "failed"
+                        self.error = "Sign in again before starting AFP work."
+                        self.changed.emit()
+                    continue
                 if kind == "progress":
                     self.progress.emit(float(payload.get("fraction", 0)), str(payload.get("message", ""))[:160])
                 elif kind in {"result", "error"}:
@@ -251,6 +267,8 @@ class Supervisor(QObject):
         self.directory = Path(directory)
         self.sessions = []
         self.closing = False
+        from auth import guard
+        self.access_allowed = guard.runtime_access is not False
         self.outputs = OutputGuard()
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(2)
@@ -260,15 +278,24 @@ class Supervisor(QObject):
             raise ValueError("AFP frozen runtime has not been packaged and validated.")
         root = Path(__file__).resolve().parents[1]
         engine = root.parent / "AFP-Production-Studio"
-        program = engine / ".venv-dev/Scripts/python.exe"
-        if not program.is_file():
+        environment_root = engine / ".venv-dev"
+        program = Path(sys._base_executable)
+        if not (environment_root / "Scripts/python.exe").is_file() or not program.is_file() or sys.version_info[:2] != (3, 12):
             raise ValueError("Independent D-drive AFP development runtime is unavailable.")
         environment = QProcessEnvironment.systemEnvironment()
-        environment.insert("PYTHONPATH", os.pathsep.join([str(root), str(engine / "backend"), str(engine / "backend/vendor/readafp/src")]))
+        # Windows venv python.exe is a launcher which spawns another process.
+        # Start the verified shared base interpreter directly, with only AFP's
+        # site-packages, so Job Object admission precedes engine imports and
+        # processId()/memory accounting refer to the actual engine process.
+        environment.insert("PYTHONPATH", os.pathsep.join([str(root), str(engine / "backend"),
+            str(engine / "backend/vendor/readafp/src"), str(environment_root / "Lib/site-packages")]))
+        environment.insert("PYTHONNOUSERSITE", "1")
         environment.insert("PYTHONIOENCODING", "utf-8")
-        return str(program), ["-m", "afp.worker_entry", str(snapshot.directory), snapshot.session_id, snapshot.sha256], environment
+        return str(program), ["-S", "-m", "afp.worker_entry", str(snapshot.directory), snapshot.session_id, snapshot.sha256], environment
 
     def open(self, source, options=None):
+        if not self.access_allowed:
+            raise ValueError("Sign in again before opening an AFP document.")
         if self.closing or len(self.sessions) >= 4:
             raise ValueError("Close an AFP document first; at most four may be open.")
         session = Session(self, local_file(source), options or {})
@@ -286,7 +313,7 @@ class Supervisor(QObject):
         return sum(private_bytes(session.pid) for session in self.sessions if session.pid)
 
     def _pump(self):
-        if self.closing:
+        if self.closing or not self.access_allowed:
             return
         active = sum(session._request is not None for session in self.sessions)
         for session in list(self.sessions):
@@ -306,3 +333,9 @@ class Supervisor(QObject):
         self.closing = True
         for session in list(self.sessions):
             session.close()
+
+    def set_access(self, allowed):
+        self.access_allowed = bool(allowed)
+        if not allowed:
+            for session in list(self.sessions):
+                session.cancel()

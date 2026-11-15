@@ -12,6 +12,11 @@ TESTS = ROOT / "tests"
 
 SMOKE_TESTS = ("tests/test_commands.py", "tests/test_source_contract.py")
 UI_TESTS = (
+    "tests/test_afp_supervisor.py",
+    "tests/test_afp_workspace.py",
+    "tests/test_afp_reports_ui.py",
+    "tests/test_afp_review_ui.py",
+    "tests/test_afp_image_cache_ui.py",
     "tests/test_measurement.py",
     "tests/test_popup_shapes_ui.py",
     "tests/test_quick_extraction_export_ui.py",
@@ -129,14 +134,14 @@ ZERO_SHA = "0" * 40
 
 def is_ui_change(path: str) -> bool:
     return path in {"main.py", "core/viewer.py", "core/pdf_runtime.py"} or path.startswith(
-        ("ui/", "dialogs/", "styles/", "composition/designer/", "composition/preview/", "workflow/workspace",
+        ("afp/", "ui/", "dialogs/", "styles/", "composition/designer/", "composition/preview/", "workflow/workspace",
          "workflow/regions_ui", "workflow/canvas", "workflow/chrome", "workflow/mail_merge_ui", "workflow/node_settings",
          "workflow/inspection_ui", "workflow/drafts", "workflow/node_presentation", "auth/application", "auth/ui", "auth/controller")
     ) or path in UI_TESTS
 
 
 def is_cross_platform_change(path: str) -> bool:
-    return path.startswith(("core/", "ui/", "dialogs/", "styles/", "updates/", "composition/", "workflow/")) or path in {
+    return path.startswith(("afp/", "core/", "ui/", "dialogs/", "styles/", "updates/", "composition/", "workflow/")) or path in {
         "main.py", "launcher.py", "pyproject.toml", "requirements-base.txt", "requirements-dev.txt",
         "scripts/prepare_qpdf.py", "scripts/prepare_composition_assets.py", "scripts/prepare_macos.py",
         "build_assets/composition/BUNDLE_INFO.json", "build_assets/macos/SOURCES.json"
@@ -150,6 +155,8 @@ def focused_tests(paths: list[str]) -> tuple[str, ...]:
         for path in TESTS.rglob("test_*.py")
     }
     for path in paths:
+        if path.startswith("afp/"):
+            selected.update(test_path for test_path in test_sources if test_path.startswith("tests/test_afp"))
         if path.startswith("tests/") and path in test_sources:
             selected.add(path)
         if path.endswith(".py") and "/" in path and not path.startswith("tests/"):

@@ -12,13 +12,14 @@ from .workspace_modes import WorkspaceMode, WorkspaceModes
 
 
 class WorkspaceModeController(QObject):
-    GLOBAL = {"quit", "command_palette", "main_menu", "preferences", "about", "shortcuts", "readme", "document_designer", "visual_workflow"}
+    GLOBAL = {"quit", "command_palette", "main_menu", "preferences", "about", "shortcuts", "readme", "document_designer", "visual_workflow", "afp_studio"}
     PDF_NAVIGATION = {"toggle_tools", "tab_next", "tab_prev"}
 
     def __init__(self, window, layout):
         super().__init__(window)
         self.window = window
         self.host = None
+        self.afp_host = None
         self.exit_approved = False
         self.exit_preparing = False
         self.shutdown_started = False
@@ -61,6 +62,12 @@ class WorkspaceModeController(QObject):
         window.command_bar._pdf_more_menu.addAction(entry)
         window._command_action_map["visual_workflow"]=entry
         window._commands.append(Command("visual_workflow","Visual Workflow","","PDF production",self.new_workflow,entry.isEnabled))
+        from afp.enabled import is_enabled as afp_enabled
+        if afp_enabled():
+            afp_entry = window._action("AFP Studio", None, lambda: self.request_mode("afp"), command_id="afp_studio")
+            window.addAction(afp_entry)
+            window._command_action_map["afp_studio"] = afp_entry
+            window._commands.append(Command("afp_studio", "AFP Studio", "", "Workspace", afp_entry.trigger, afp_entry.isEnabled))
         self.capture_pdf_bindings()
         # Keep application-wide actions available when PDF menus are detached.
         for key, action in window._command_action_map.items():
@@ -82,7 +89,20 @@ class WorkspaceModeController(QObject):
             return
         if mode == WorkspaceMode.DESIGNER:
             self.ensure_host()
+        elif mode == WorkspaceMode.AFP:
+            self.ensure_afp_host()
         self.modes.request_mode(mode)
+
+    def ensure_afp_host(self):
+        from afp.enabled import is_enabled as afp_enabled
+        if not afp_enabled():
+            raise ValueError("AFP Studio is not enabled in this build.")
+        if self.afp_host is None:
+            from afp.workspace import AfpWorkspace
+            self.afp_host = AfpWorkspace(self.modes)
+            self.afp_host.activityChanged.connect(lambda: self.window.command_bar.mode_switcher.set_busy("afp", self.afp_host.is_busy()))
+            self.modes.add_mode(WorkspaceMode.AFP, self.afp_host)
+        return self.afp_host
 
     def ensure_host(self, *, create_default=True):
         if self.host is None:
@@ -143,6 +163,9 @@ class WorkspaceModeController(QObject):
 
     def sync_bindings(self):
         pdf = self.modes.mode == WorkspaceMode.PDF
+        designer = self.modes.mode == WorkspaceMode.DESIGNER
+        if self.afp_host:
+            self.afp_host.set_active(self.modes.mode == WorkspaceMode.AFP)
         tool = self.window.workspace.current_tool()
         shared_ids = self.GLOBAL | (self.PDF_NAVIGATION if pdf else set())
         global_actions = {action for key, action in self.window._command_action_map.items() if key in shared_ids}
@@ -163,13 +186,13 @@ class WorkspaceModeController(QObject):
                 if sip.isdeleted(action):
                     continue
                 action.setShortcuts([s for s in sequences if available(s)]
-                                    if not pdf and project is current and action not in host_actions else [])
+                                    if designer and project is current and action not in host_actions else [])
         for key, action in self.designer_actions.items():
             sequence = QKeySequence(str(action.property("modeShortcut")))
-            action.setShortcut(sequence if not pdf and available(sequence) else QKeySequence())
-            action.setEnabled(not pdf and (key != "close" or current is not None))
+            action.setShortcut(sequence if designer and available(sequence) else QKeySequence())
+            action.setEnabled(designer and (key != "close" or current is not None))
             if key in {"tab_next", "tab_prev"}:
-                action.setEnabled(not pdf and bool(self.host and self.host.tabs.count() > 1))
+                action.setEnabled(designer and bool(self.host and self.host.tabs.count() > 1))
 
     def sync_mode(self, mode):
         self.sync_bindings()
@@ -187,6 +210,11 @@ class WorkspaceModeController(QObject):
             else:
                 for action in self.pdf_menus:
                     menus.addAction(action)
+        elif mode == WorkspaceMode.AFP:
+            menus.addMenu(self.afp_host.menu)
+            for key in self.GLOBAL:
+                if key in window._command_action_map:
+                    menus.addAction(window._command_action_map[key])
         else:
             menus.addMenu(self.workspace_menu)
             project = self.host.current_project if self.host else None
@@ -205,6 +233,8 @@ class WorkspaceModeController(QObject):
             palette.refresh()
 
     def commands(self):
+        if self.modes.mode == WorkspaceMode.AFP:
+            return [c for c in self.window._commands if c.id in self.GLOBAL] + self.afp_host.commands()
         if self.modes.mode == WorkspaceMode.PDF:
             tool = self.window.workspace.current_tool()
             if tool:
@@ -261,6 +291,8 @@ class WorkspaceModeController(QObject):
                     return False
             if self.host and not self.host.confirm_all():
                 return False
+            if self.afp_host and not self.afp_host.confirm_exit():
+                return False
         finally:
             window._session = previous
             window._mode_exit_preflight = False
@@ -280,6 +312,7 @@ class WorkspaceModeController(QObject):
             for task in list(window._tasks):
                 task.cancel()
         designer_ready = self.host is None or self.host.shutdown()
+        afp_ready = self.afp_host is None or self.afp_host.shutdown()
         merge = getattr(window, "_merge_controller", None)
         merge_ready = merge is None or merge.shutdown()
         if window._tasks:
@@ -287,4 +320,4 @@ class WorkspaceModeController(QObject):
         if not self.pdf_closed:
             self.pdf_closed = window._retire_pdf_sessions()
             self.pdf_readers = window._window_reader_events
-        return designer_ready and merge_ready and self.pdf_closed
+        return designer_ready and afp_ready and merge_ready and self.pdf_closed
