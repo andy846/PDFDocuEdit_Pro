@@ -76,3 +76,12 @@ P3/P4 新增原生 AFP Studio 工作區，包含獨立分頁、開檔設定、st
 - Reviewer 對上述外部／後續 gate 未作判定；對新增 source-publication race 未找到其他具體問題。這不是對所有外部改檔情境的保證。
 
 下一步依 [UAT 操作清單](AFP_STUDIO_UAT.md) 做真實 Windows 人工驗收。P0–P2 已完成本機軟件驗證；P3/P4 基本工作台功能、回歸及上述合成量測已完成，整體驗收仍待擁有人 UAT；縮圖瀏覽器及上述未測 gate 不在已完成聲明內。
+
+
+## 2026-11-15 UAT 問題跟進
+
+擁有人回報開檔後 Preview／Media 沒有內容。已用真實 pythonw parent → QProcess worker → render／preflight 重現測試，該合成檔測試正常，因此沒有採納「無 console 入口必然失效」的初步假設。
+
+另已確認並修補診斷缺陷：render／artifact display 錯誤會被自動 statistics 完成後的 Ready 蓋過，舊圖亦可能留下。新增測試先重現再修補；失敗現會清除舊預覽、保留安全錯誤分類及提示。Media 增加檢查狀態、目前顯示列數／來源總頁數及 profile 狀態。未記錄完整文件文字或原始 exception message。
+
+這是診斷與顯示狀態修補，並非已確認擁有人那份 AFP 的空白根因。仍待提供該檔路徑或畫面錯誤文字；未讀取客戶文件、不覆寫原檔，也未自動關閉正在使用的程式。

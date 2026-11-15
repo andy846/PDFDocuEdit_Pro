@@ -14,6 +14,7 @@ SMOKE_TESTS = ("tests/test_commands.py", "tests/test_source_contract.py")
 UI_TESTS = (
     "tests/test_afp_supervisor.py",
     "tests/test_afp_workspace.py",
+    "tests/test_afp_failure_feedback_ui.py",
     "tests/test_afp_reports_ui.py",
     "tests/test_afp_review_ui.py",
     "tests/test_afp_image_cache_ui.py",

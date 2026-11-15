@@ -54,6 +54,7 @@ class DocumentPane(QWidget):
         self.fields_cursor = self.findings_cursor = 0
         self.fields_next = self.findings_next = None
         self.profile_name = None
+        self.operation_errors = {}
         self.report_target = self.profile_request = None
         self.close_requested = False
         layout = QVBoxLayout(self)
@@ -84,7 +85,14 @@ class DocumentPane(QWidget):
         self.inspector.addTab(fields_panel, "Structure")
         self.media_model = Rows([("Page", "page_number"), ("Media map", "medium_map"),
                                 ("Stock", "resolved.stock_name"), ("Status", "status")], self)
-        self.inspector.addTab(table(self.media_model), "Media")
+        media_panel = QWidget()
+        media_layout = QVBoxLayout(media_panel)
+        media_layout.setContentsMargins(0, 0, 0, 0)
+        self.media_status = QLabel("Media: Not Checked")
+        self.media_status.setWordWrap(True)
+        media_layout.addWidget(self.media_status)
+        media_layout.addWidget(table(self.media_model))
+        self.inspector.addTab(media_panel, "Media")
         self.resources_model = Rows([("Kind", "kind"), ("Resource", "name"), ("Finding", "message")], self)
         resources_panel = QWidget()
         resources_layout = QVBoxLayout(resources_panel)
@@ -215,6 +223,9 @@ class DocumentPane(QWidget):
                 self.profile_name = data.get("profile_name")
                 self.findings_model.replace(data["findings"])
                 self.media_model.replace(data["pages"])
+                self.media_status.setText(f"Media: {data.get('status', 'Not Checked')} · "
+                    f"{len(data['pages'])} rows shown / {data.get('page_total', 'Not Available')} source pages · "
+                    f"Profile: {self.profile_name or 'Not selected'}")
                 total = max(data.get("finding_total") or 0, data.get("page_total") or 0)
                 self.findings_cursor = 0 if operation == "profile" else self.findings_cursor
                 next_cursor = self.findings_cursor + 100
@@ -241,13 +252,36 @@ class DocumentPane(QWidget):
                     + ("Complete" if data.get("complete") else "Incomplete") + " · preview text coverage only")
                 self.results.setCurrentWidget(self.search_panel)
             elif operation == "error":
-                self.status.setText(data.get("message", "AFP operation failed."))
+                message = data.get("message", "AFP operation failed.")
+                failed_operation = data.get("operation", "AFP")
+                if data.get("code") != "cancelled":
+                    self.operation_errors[failed_operation] = message
+                if failed_operation == "render":
+                    self.preview.message("Preview unavailable: " + message)
+                    self.fidelity.setText("AFP preview unavailable · " + data.get("code", "engine_error"))
+                elif failed_operation == "preflight":
+                    self.media_status.setText("Media unavailable: " + message)
+                self.status.setText(message)
                 if data.get("code") == "cancelled":
                     self.pending.clear()
             if operation != "error":
-                self.status.setText("AFP ready · source is read-only")
+                self.operation_errors.pop(operation, None)
+                if operation == "profile":
+                    self.operation_errors.pop("preflight", None)
+                if self.operation_errors:
+                    self.status.setText(" · ".join(("Preview" if key == "render" else key.capitalize()) +
+                        " unavailable: " + value for key, value in self.operation_errors.items()))
+                else:
+                    self.status.setText("AFP ready · source is read-only")
         except (ValueError, OSError, KeyError):
-            self.status.setText("AFP response or preview could not be displayed safely.")
+            message = "AFP response or preview could not be displayed safely."
+            self.operation_errors[operation] = message
+            if operation == "render":
+                self.preview.message("Preview unavailable: " + message)
+                self.fidelity.setText("AFP preview unavailable · display_validation_failed")
+            elif operation in {"preflight", "profile"}:
+                self.media_status.setText("Media unavailable: " + message)
+            self.status.setText(message)
         if self.pending and self.session.state == "ready":
             operation, payload = self.pending.pop(0)
             if operation == "preflight":

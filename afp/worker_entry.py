@@ -157,8 +157,17 @@ def run(root, session_id, source_sha256, input_stream, output_stream):
                                        "message": str(error)})
             except Exception as error:
                 # Error details can contain document text or paths; expose a safe category.
-                context.send("error", {"code": "engine_error", "message": type(error).__name__ +
-                                       ": AFP operation failed; inspect source structure and settings."})
+                messages = {
+                    "unknown_geometry": "Page dimensions are unavailable. Check the page descriptor and external FormDefs.",
+                    "page_too_large": "The page exceeds the supported preview dimensions.",
+                    "invalid_svg": "The generated preview could not pass SVG safety validation.",
+                }
+                code = getattr(error, "code", None)
+                if not isinstance(code, str) or code not in messages:
+                    code = "engine_error"
+                message = messages.get(code, type(error).__name__ +
+                    ": AFP operation failed; check input format, source structure and resources.")
+                context.send("error", {"code": code, "message": message})
         return 0
     except (ValueError, OSError):
         return 2
