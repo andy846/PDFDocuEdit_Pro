@@ -84,4 +84,8 @@ P3/P4 新增原生 AFP Studio 工作區，包含獨立分頁、開檔設定、st
 
 另已確認並修補診斷缺陷：render／artifact display 錯誤會被自動 statistics 完成後的 Ready 蓋過，舊圖亦可能留下。新增測試先重現再修補；失敗現會清除舊預覽、保留安全錯誤分類及提示。Media 增加檢查狀態、目前顯示列數／來源總頁數及 profile 狀態。未記錄完整文件文字或原始 exception message。
 
-這是診斷與顯示狀態修補，並非已確認擁有人那份 AFP 的空白根因。仍待提供該檔路徑或畫面錯誤文字；未讀取客戶文件、不覆寫原檔，也未自動關閉正在使用的程式。
+## 2026-11-22 分頁誤判修補
+
+擁有人提供的截圖顯示已有頁碼，卻進入只檢查結構的模式。舊規則把頁框外的資源文字當作鬆散的文件正文。修補沿用 readAFP 的 overlay／page-segment 範圍判斷，正式頁繼續按頁渲染。確實需要隱式分頁的文件會在 Preview、Media 及狀態列解釋目前只支援結構檢查。
+
+用截圖中選取的原檔唯讀驗證，26 頁均可生成 PNG 預覽，Media 回傳 26 列，未選 printer profile 時保留 `MISSING_PRINTER_PROFILE` 和 `unresolved`。驗證只輸出頁數、狀態和診斷代碼。Windows AFP 引擎回歸 506 項通過、5 項略過，工作區及 worker 相關回歸 29 項通過。

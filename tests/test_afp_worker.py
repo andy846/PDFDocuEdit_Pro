@@ -17,12 +17,18 @@ ENGINE = ROOT.parent / "AFP-Production-Studio"
 PYTHON = ENGINE / ".venv-dev/Scripts/python.exe"
 
 
-def synthetic():
+def synthetic(*, outside_text=None):
     # BPG + PGD (A4 in 1440 units/inch) + EPG, no customer text.
     def sf(identifier, payload=b""):
         return b"\x5a" + (8 + len(payload)).to_bytes(2, "big") + bytes.fromhex(identifier) + b"\0\0\0" + payload
     pgd = b"\0\0" + (14400).to_bytes(2, "big") * 2 + (11906).to_bytes(3, "big") + (16838).to_bytes(3, "big") + b"\0\0\0"
-    return sf("d3a8af", b"PAGE0001") + sf("d3a6af", pgd) + sf("d3a9af", b"PAGE0001")
+    page = sf("d3a8af", b"PAGE0001") + sf("d3a6af", pgd) + sf("d3a9af", b"PAGE0001")
+    text = sf("d3ee9b", b"\x2b\xd3\x05\xda" + "AFP".encode("cp500"))
+    if outside_text == "overlay":
+        return sf("d3a8df", "OVERLAY ".encode("cp500")) + text + sf("d3a9df") + page
+    if outside_text == "loose":
+        return page + text
+    return page
 
 
 def launch(snapshot, requests):

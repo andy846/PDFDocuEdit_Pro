@@ -55,6 +55,7 @@ class Preview(QGraphicsView):
     def message(self, text):
         self.last_key = None
         self.scene().clear()
+        self.resetTransform()
         item = self.scene().addText(text)
         item.setTextWidth(360)
         self.setSceneRect(item.boundingRect())
@@ -103,7 +104,8 @@ class Preview(QGraphicsView):
 
     def fit_page(self):
         self.fit = True
-        self.fitInView(self.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        if self.has_image:
+            self.fitInView(self.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
 
     def zoom(self, factor):
         self.fit = False

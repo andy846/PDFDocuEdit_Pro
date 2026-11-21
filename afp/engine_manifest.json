@@ -1,7 +1,7 @@
 {
   "protocol_version": 1,
   "engine_repository": "andy846/AFP-Production-Studio",
-  "engine_revision": "fe30c983547bb5eb847b7d85b5f78f6ec11328e7",
+  "engine_revision": "d87712d2a9f33d1f4b3b773264c38b47c744b249",
   "python_version": "3.12.14",
   "runtime_status": "development_only_not_frozen_validated",
   "fidelity": "preview_not_production_validated",

@@ -34,6 +34,8 @@ from .renderer import ImageCache, Preview
 from .reports import Export
 from .supervisor import Supervisor
 
+STRUCTURE_ONLY = "Structure only · Preview and media preflight unavailable"
+
 
 def table(model, parent=None):
     view = QTableView(parent)
@@ -199,7 +201,11 @@ class DocumentPane(QWidget):
                 count = data.get("page_count")
                 self.pages_model.set_count(count or data.get("indexed_page_count", 0))
                 if data.get("diagnostic_only"):
-                    self.preview.message("Implicit AFP pages: structure diagnosis only. Preview is not supported.")
+                    self.preview.message("This AFP layout can be inspected in Structure. Preview and media preflight require explicit document pages.")
+                    self.fidelity.setText(STRUCTURE_ONLY)
+                    self.pages.setEnabled(False)
+                    self.media_status.setText("Media: Not Checked · This AFP layout supports structure inspection only.")
+                    self.summary.setText("Production summary: Not Checked · This AFP layout supports structure inspection only.")
                     self.submit("fields", {"limit": 100})
                 else:
                     self.show_page(0)
@@ -271,6 +277,8 @@ class DocumentPane(QWidget):
                 if self.operation_errors:
                     self.status.setText(" · ".join(("Preview" if key == "render" else key.capitalize()) +
                         " unavailable: " + value for key, value in self.operation_errors.items()))
+                elif self.session.handle and self.session.handle.get("diagnostic_only"):
+                    self.status.setText(STRUCTURE_ONLY)
                 else:
                     self.status.setText("AFP ready · source is read-only")
         except (ValueError, OSError, KeyError):
@@ -576,7 +584,9 @@ class AfpWorkspace(QWidget):
     def sync_actions(self):
         pane = self.current
         ready = pane is not None and pane.session.state == "ready" and not pane.close_requested
-        count = pane.session.handle.get("page_count") if pane and pane.session.handle else None
+        handle = pane.session.handle if pane and pane.session.handle else {}
+        count = handle.get("page_count")
+        diagnostic = handle.get("diagnostic_only")
         self.page_number.blockSignals(True)
         self.page_number.setRange(1, count or 1)
         self.page_number.setValue(pane.page_index0 + 1 if pane else 1)
@@ -585,10 +595,10 @@ class AfpWorkspace(QWidget):
         for key, action in self.actions.items():
             action.setShortcut(QKeySequence(str(action.property("afpShortcut"))) if self._active else QKeySequence())
             enabled = key == "open" or (pane is not None if key in {"close", "cancel"} else ready)
-            if key in {"csv", "xlsx", "profiles"} and pane and pane.session.handle and pane.session.handle.get("diagnostic_only"):
+            if diagnostic and key in {"previous", "next", "fit", "check", "csv", "xlsx", "profiles"}:
                 enabled = False
             action.setEnabled(self._active and self._access_allowed and not self.shutting_down and enabled)
-        self.search.setEnabled(self._active and self._access_allowed and ready)
+        self.search.setEnabled(self._active and self._access_allowed and ready and not diagnostic)
 
     def commands(self):
         return [Command("afp." + key, action.text(), action.shortcut().toString(), "AFP Studio", action.trigger, action.isEnabled)

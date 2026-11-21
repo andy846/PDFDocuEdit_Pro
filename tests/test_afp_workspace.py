@@ -46,16 +46,18 @@ def test_afp_lazy_mode_and_command_isolation(window, monkeypatch):
 
 
 @pytest.mark.skipif(not PYTHON.exists(), reason="Independent AFP development runtime not provisioned")
-def test_real_afp_preview_stays_separate_from_pdf(window, tmp_path):
+@pytest.mark.parametrize("outside_text", [None, "overlay"])
+def test_real_afp_preview_stays_separate_from_pdf(window, tmp_path, outside_text):
     controller = window._mode_controller
     controller.request_mode("afp")
     host = controller.afp_host
     before = len(window._sessions)
     source = tmp_path / "synthetic.afp"
-    source.write_bytes(synthetic())
+    source.write_bytes(synthetic(outside_text=outside_text))
     pane = host.open_path(source)
     wait_for(lambda: pane.preview.has_image or pane.session.state == "failed")
     assert pane.preview.has_image, pane.session.error
+    wait_for(lambda: pane.media_model.rowCount() == 1)
     assert len(window._sessions) == before
     assert pane.session.handle["page_count"] == 1
     assert "production" in pane.fidelity.text().lower()
@@ -66,6 +68,25 @@ def test_real_afp_preview_stays_separate_from_pdf(window, tmp_path):
     host.close_tab(host.tabs.indexOf(pane))
     wait_for(lambda: not host.supervisor.sessions)
     assert host.tabs.count() == 0
+
+
+@pytest.mark.skipif(not PYTHON.exists(), reason="Independent AFP development runtime not provisioned")
+def test_truly_implicit_layout_explains_unavailable_media_and_preview(window, tmp_path):
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+    source = tmp_path / "loose-text.afp"
+    source.write_bytes(synthetic(outside_text="loose"))
+    pane = host.open_path(source)
+    wait_for(lambda: pane.fields_model.rowCount() > 0 and pane.session.state == "ready")
+    assert pane.session.handle["diagnostic_only"]
+    assert not pane.preview.has_image
+    assert pane.media_model.rowCount() == 0
+    assert "not checked" in pane.media_status.text().lower()
+    assert "structure only" in pane.status.text().lower()
+    for key in ("previous", "next", "fit", "check", "profiles", "csv", "xlsx"):
+        assert not host.actions[key].isEnabled()
+    assert not host.search.isEnabled()
 
 
 def test_designer_bindings_are_disabled_in_afp(window):
