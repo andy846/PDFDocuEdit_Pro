@@ -80,6 +80,7 @@ gh run watch <RUN_ID> --exit-status --repo andy846/PDFDocuEdit_Pro
 | macOS arm64 | 原生來源品質/發布測試計劃、bundle/Managed shell smoke | Managed DMG、私人版更新 |
 
 Windows 使用 `scripts.regression_suite --group all`；Mac 使用 `scripts.macos_test_plan`。
+Mac 原生候選使用 GitHub `macos-15` Apple Silicon runner，原生工具快取依 runner 版本區分。
 兩平台使用 `scripts.build_release_candidate`，候選文件記錄來源 fingerprint、
 帳戶項目、測試證據及附件 hash。CI 不接收正式更新私鑰或真實帳戶憑證。
 不要為了發布關閉測試、隱藏失敗或只保留部分回歸。
