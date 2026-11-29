@@ -37,8 +37,9 @@ class BottomBar(QWidget):
     rotatePagesRequested = pyqtSignal()
     rotateBoxRequested = pyqtSignal(int)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, preview_only: bool = False):
         super().__init__(parent)
+        self._preview_only = preview_only
         self.setObjectName("statusBar")
         self.setFixedHeight(D.STATUSBAR_H)
         self._page_count = 0
@@ -69,6 +70,7 @@ class BottomBar(QWidget):
         layout.addWidget(self._prev)
         self._page = QLineEdit("1")
         self._page.setObjectName("pageInput")
+        self._page.setAccessibleName("Go to page")
         self._page.setValidator(QIntValidator(1, 999999, self))
         self._page.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._page.setFixedWidth(56)
@@ -138,8 +140,9 @@ class BottomBar(QWidget):
         fit_menu.addAction(actual)
         self._fit.setMenu(fit_menu)
         layout.addWidget(self._fit)
-        layout.addWidget(separator())
-        layout.addSpacing(S.XS)
+        if not preview_only:
+            layout.addWidget(separator())
+            layout.addSpacing(S.XS)
 
         # --- page tools cluster ---
         self._rotate = QToolButton()
@@ -214,6 +217,9 @@ class BottomBar(QWidget):
         self._status_full = "Ready"
         self._status.setToolTip(self._status_full)
         layout.addWidget(self._status)
+        if preview_only:
+            self._rotate.hide()
+            self._layout.hide()
         # Explicit per-item alignment avoids style-dependent vertical fill;
         # separators, 28 px fields and 32 px icon buttons share one centre.
         for index in range(layout.count()):
@@ -255,13 +261,21 @@ class BottomBar(QWidget):
         """The raw text in the page box, used by the rotate-from-page-box menu."""
         return self._page.text().strip()
 
+    def focus_page_box(self) -> None:
+        self._page.setFocus()
+        self._page.selectAll()
+
     def set_document_available(self, available: bool) -> None:
         self._document_available = available
         self._page.setEnabled(available)
-        self._zoom.setEnabled(available)
-        for widget in (self._zoom_out, self._zoom_in, self._fit, self._layout, self._rotate, self._slider):
+        self.set_zoom_available(available)
+        for widget in (self._layout, self._rotate):
             widget.setEnabled(available)
         self._update_navigation()
+
+    def set_zoom_available(self, available: bool) -> None:
+        for widget in (self._zoom, self._zoom_out, self._zoom_in, self._fit, self._slider):
+            widget.setEnabled(available)
 
     def set_document_info(self, name: str, page_count: int, path: str = "") -> None:
         self._file_full = name or "No document"
@@ -295,13 +309,13 @@ class BottomBar(QWidget):
         self.layout().setContentsMargins(4 if width < 760 else S.MD, 0, 4 if width < 760 else S.MD, 0)
         self.layout().setSpacing(2 if width < 760 else S.XS)
         compact = width < 1160
-        self._zoom_out.setVisible(width >= 760)
-        self._zoom_in.setVisible(width >= 760)
+        self._zoom_out.setVisible(self._preview_only or width >= 760)
+        self._zoom_in.setVisible(self._preview_only or width >= 760)
         self._slider.setVisible(width >= 1000)
-        self._status.setVisible(width >= 900)
-        self._file.setVisible(width >= 760)
-        self._size.setVisible(not compact)
-        self._size_separator.setVisible(not compact)
+        self._status.setVisible(not self._preview_only and width >= 900)
+        self._file.setVisible(self._preview_only or width >= 760)
+        self._size.setVisible(not self._preview_only and not compact)
+        self._size_separator.setVisible(not self._preview_only and not compact)
         status_width = 128 if compact else 180
         if self._status.width() != status_width:
             self._status.setFixedWidth(status_width)

@@ -37,10 +37,13 @@ from updates.target import DEFAULT_TARGET  # noqa: E402
 
 def source_fingerprint() -> str:
     sources = [ROOT / "main.py", ROOT / "launcher.py", ROOT / "PDFDocuEdit Pro.spec", ROOT / "requirements-base.txt"]
-    for extra in ("requirements-auth-windows.lock", "build_assets/auth/PROJECT.json"):
+    for extra in (
+        "requirements-auth-windows.lock", "build_assets/auth/PROJECT.json",
+        "build_assets/afp_engine.json", "scripts/afp_worker.spec",
+    ):
         if (ROOT / extra).is_file():
             sources.append(ROOT / extra)
-    for name in ("auth", "core", "ui", "dialogs", "styles", "updates", "composition", "workflow", "scripts"):
+    for name in ("afp", "auth", "core", "ui", "dialogs", "styles", "updates", "composition", "workflow", "scripts"):
         sources.extend((ROOT / name).rglob("*.py"))
     digest = hashlib.sha256()
     # Path ordering is case-insensitive on Windows but case-sensitive on Mac.

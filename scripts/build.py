@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_NAME = "PDFDocuEdit Pro"
-VERSION = "3.1.3"
+VERSION = "3.20.0"
 VERAPDF_VERSION = "1.30.2"
 VERAPDF_INSTALLER_SHA256 = (
     "6cc6341cb1af644044054b81f00a6590a7918abb18f762243de115258bcad838"
@@ -284,19 +284,44 @@ def _inno_signing_args(settings: tuple[str, str, str] | None) -> list[str]:
     return [f"/S{name}={command}", f"/DMySignTool={name}"]
 
 
-def build_windows(*, portable_only: bool = False, updates_only: bool = False) -> tuple[Path | None, Path | None]:
+def _check_afp_runtime(runtime: Path) -> None:
+    from afp.enabled import worker_in
+    from scripts.distribution_safety import assert_public_distribution
+
+    if worker_in(runtime, verify=True) is None:
+        raise RuntimeError("AFP build requires a complete verified worker bundle.")
+    record = json.loads((runtime / "BUNDLE_INFO.json").read_text(encoding="utf-8"))
+    pinned = json.loads((ROOT / "build_assets/afp_engine.json").read_text(encoding="utf-8"))
+    if record["engine_commit"] != pinned["engine_commit"]:
+        raise RuntimeError("AFP worker was built from a different engine revision.")
+    assert_public_distribution(runtime)
+
+
+def build_windows(
+    *, portable_only: bool = False, updates_only: bool = False,
+    afp_runtime: Path | None = None, output_root: Path | None = None,
+) -> tuple[Path | None, Path | None]:
+    if afp_runtime is not None:
+        if os.environ.get("PDFDOCUEDIT_BUILD_AUTH") != "1":
+            raise RuntimeError("The Windows AFP worker requires an account-enabled application.")
+        _check_afp_runtime(afp_runtime)
     validate_tesseract_bundle()
     validate_verapdf_bundle()
-    run(
-        sys.executable,
-        "-m",
-        "PyInstaller",
-        "--clean",
-        "--noconfirm",
-        "PDFDocuEdit Pro.spec",
-    )
+    dist = ROOT / "dist" if output_root is None else output_root / "dist"
+    command = (sys.executable, "-m", "PyInstaller", "--clean", "--noconfirm")
+    if output_root is None:
+        run(*command, "PDFDocuEdit Pro.spec")
+    else:
+        run(
+            *command, "--distpath", str(dist), "--workpath", str(output_root / "work"),
+            "PDFDocuEdit Pro.spec", env={**os.environ, "PDFDOCUEDIT_ISOLATED_WINDOWS_BUILD": "1"},
+        )
+    application = dist / APP_NAME
+    if afp_runtime is not None:
+        shutil.copytree(afp_runtime, application / "afp-runtime")
+        _check_afp_runtime(application / "afp-runtime")
     signing = _windows_signing_settings()
-    executable = ROOT / "dist" / APP_NAME / f"{APP_NAME}.exe"
+    executable = application / f"{APP_NAME}.exe"
     if signing:
         _sign_windows_file(executable, signing)
     if updates_only:
@@ -322,7 +347,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--portable-only", action="store_true", help="Build Windows ZIP without Inno Setup")
     parser.add_argument("--run-tests", action="store_true", help="Explicitly run the full local suite (normally covered by CI)")
     parser.add_argument("--composition", "--document-designer", action="store_true", help="Build Document Designer with verified platform assets")
+    parser.add_argument("--afp-runtime", type=Path, help="Verified AFP worker directory for a Windows account build")
+    parser.add_argument("--output-root", type=Path, help="Fresh isolated build directory for a Windows update build")
     args = parser.parse_args(argv or [])
+    if args.afp_runtime is not None and platform.system() != "Windows":
+        parser.error("--afp-runtime requires Windows.")
+    if args.output_root is not None:
+        if not args.updates_only or platform.system() != "Windows":
+            parser.error("--output-root requires a Windows --updates-only build.")
+        args.output_root = args.output_root.resolve()
+        args.output_root.mkdir(parents=True, exist_ok=False)
+    if args.afp_runtime is not None:
+        args.afp_runtime = args.afp_runtime.absolute()
     if args.composition:
         if platform.system() not in {"Windows", "Darwin"}:
             parser.error("Composition builds require Windows x64 or macOS arm64.")
@@ -348,8 +384,14 @@ def main(argv: list[str] | None = None) -> int:
         output = build_macos()
         print(f"Created {output}")
     elif system == "Windows":
-        setup_exe, portable_zip = (build_windows(updates_only=True) if args.updates_only else
-                                   build_windows(portable_only=True) if args.portable_only else build_windows())
+        if args.afp_runtime is not None or args.output_root is not None:
+            setup_exe, portable_zip = build_windows(
+                portable_only=args.portable_only, updates_only=args.updates_only,
+                afp_runtime=args.afp_runtime, output_root=args.output_root,
+            )
+        else:
+            setup_exe, portable_zip = (build_windows(updates_only=True) if args.updates_only else
+                                       build_windows(portable_only=True) if args.portable_only else build_windows())
         if setup_exe is not None:
             print(f"Created {setup_exe}")
         if portable_zip is not None:

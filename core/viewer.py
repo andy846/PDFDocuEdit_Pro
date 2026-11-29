@@ -1836,6 +1836,9 @@ class PDFViewer(QMainWindow):
         self.info_bar.refresh_icons()
         self.context_panel.refresh_icons()
         self.workspace.refresh_icons()
+        mode_controller = getattr(self, "_mode_controller", None)
+        if mode_controller and mode_controller.afp_host:
+            mode_controller.afp_host.refresh_icons()
         manager = getattr(self, "document_windows", None)
         if manager:
             manager.sync_theme(self, value)
@@ -5752,7 +5755,9 @@ class PDFViewer(QMainWindow):
         command.handler()
 
     def _show_shortcuts(self) -> None:
-        ShortcutsDialog(self._commands_for_mode(), self).exec()
+        dialog = ShortcutsDialog(self._commands_for_mode(), self, allow_customization=True)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.show_preferences()
 
     def _show_undo_history(self) -> None:
         stack = self._undo_stack
@@ -7068,8 +7073,15 @@ class PDFViewer(QMainWindow):
         self.bottom_bar.set_status("Error")
 
     # --- Preferences/help/errors ----------------------------------------
+    def _preferences_commands(self) -> list[Command]:
+        controller = getattr(self, "_mode_controller", None)
+        return controller.preferences_commands() if controller else self._commands
+
     def show_preferences(self) -> None:
-        dialog = PreferencesDialog(self.settings, self, self._commands)
+        dialog = PreferencesDialog(self.settings, self, self._preferences_commands())
+        controller = getattr(self, "_mode_controller", None)
+        if controller and controller.modes.mode.value == "afp":
+            dialog.shortcut_filter.setText("AFP Studio")
         if dialog.exec() == QDialog.DialogCode.Accepted:
             refresh_capabilities()
             self.side_panel.refresh_capabilities()

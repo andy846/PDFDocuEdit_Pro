@@ -119,6 +119,32 @@ def test_combo_outer_frame_is_rounded_and_selection_works(theme, editable):
         combo.close()
 
 
+@pytest.mark.parametrize('editable', [False, True])
+@pytest.mark.parametrize('items', [('Page text', 'AFP index'), ('All', 'Fonts', 'Overlays', 'Images')])
+def test_compact_combo_shows_every_choice_on_first_and_later_opens(theme, editable, items):
+    combo = QComboBox()
+    combo.setEditable(editable)
+    combo.addItems(items)
+    combo.resize(240, combo.sizeHint().height())
+    screen = theme.primaryScreen().availableGeometry()
+    combo.move(screen.topLeft() + QPoint(60, 12))
+    combo.show()
+    try:
+        for index in (len(items) - 1, 0):
+            combo.setCurrentIndex(index)
+            combo.showPopup()
+            view = combo.view()
+            assert QTest.qWaitForWindowExposed(view.window(), 1000)
+            theme.processEvents()
+            viewport = view.viewport().rect()
+            rows = [view.visualRect(combo.model().index(row, 0)) for row in range(len(items))]
+            assert all(0 <= row.top() <= row.bottom() < viewport.height() for row in rows)
+            combo.hidePopup()
+    finally:
+        combo.hidePopup()
+        combo.close()
+
+
 def test_real_tooltip_reuse_is_rounded_but_magnifier_is_untouched(theme):
     owner = QWidget()
     owner.show()

@@ -314,14 +314,12 @@ class CommandBar(QWidget):
         menu = self._main_menu_button.menu() or QMenu(self._main_menu_button)
         menu.clear()
         for action in menu_bar.actions():
-            source_menu = action.menu()
-            if source_menu is not None:
-                menu.addMenu(source_menu)
-            elif not action.isSeparator():
+            if action.isSeparator():
+                menu.addSeparator()
+            else:
                 menu.addAction(action)
         if self._settings_menu is not None:
-            menu.addSeparator()
-            menu.addMenu(self._settings_menu)
+            self._add_application_settings_menu(menu)
         self._main_menu_button.setMenu(menu)
         self._main_menu_button.setEnabled(bool(menu.actions()))
         self._more.setMenu(self._pdf_more_menu if self._mode == WorkspaceMode.PDF else menu)
@@ -335,10 +333,19 @@ class CommandBar(QWidget):
             self._settings_menu.addAction(self._preferences_action)
             menu = self._main_menu_button.menu()
             if menu is not None:
-                menu.addSeparator()
-                menu.addMenu(self._settings_menu)
+                self._add_application_settings_menu(menu)
         if action not in self._settings_menu.actions():
             self._settings_menu.insertAction(self._preferences_action, action)
+
+    def _add_application_settings_menu(self, menu: QMenu) -> None:
+        actions = menu.actions()
+        if actions and actions[-1].property("commandId") == "quit":
+            menu.insertMenu(actions[-1], self._settings_menu)
+            menu.insertSeparator(actions[-1])
+        else:
+            if actions:
+                menu.addSeparator()
+            menu.addMenu(self._settings_menu)
 
     def open_application_menu(self) -> None:
         if self._main_menu_button.menu() is not None:
@@ -409,9 +416,19 @@ class CommandBar(QWidget):
         width = self.width()
         pdf = self._mode == WorkspaceMode.PDF
         if self._designer_action is not None:
-            threshold = 1200 if WorkspaceMode.AFP in self.mode_switcher.buttons else 900
+            afp_button = self.mode_switcher.buttons.get(WorkspaceMode.AFP)
+            # Leave room for the PDF canvas tools, print and preferences before
+            # expanding all three workspace labels on a wide display.
+            threshold = 1250 + self.mode_switcher.expanded_width() + S.XS if afp_button is not None else 900
             self.mode_switcher.set_compact(width < threshold)
-            width -= self.mode_switcher.sizeHint().width() + S.XS
+            switcher_width = self.mode_switcher.sizeHint().width()
+            if afp_button is not None and self.mode_switcher.compact:
+                # Preserve the two-workspace breakpoints while the labels fit
+                # in less room. In particular, avoid revealing wide controls
+                # sooner than before and increasing the minimum window width.
+                switcher_width = (self.mode_switcher.expanded_width(include_afp=False) if width >= 900
+                                  else switcher_width - afp_button.sizeHint().width())
+            width -= switcher_width + S.XS
         for button in (self._panel, self._open, self._save, self._undo):
             button.setVisible(pdf and width >= 420)
         self._search.setVisible(pdf and width >= 650)

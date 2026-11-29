@@ -24,11 +24,16 @@ def test_restore_cannot_save_conflicting_shortcut(tmp_path):
     app = QApplication.instance() or QApplication([])
     commands = [Command("a", "A", "Ctrl+L", "Test", lambda: None, default_shortcut="Ctrl+K"),
                 Command("b", "B", "Ctrl+K, Ctrl+S", "Test", lambda: None)]
-    dialog = PreferencesDialog(SettingsManager(tmp_path / "settings.json"), commands=commands)
-    dialog._shortcut_values["a"] = "Ctrl+K"
+    settings = SettingsManager(tmp_path / "settings.json")
+    settings.set_shortcut_overrides({"a": "Ctrl+L"})
+    dialog = PreferencesDialog(settings, commands=commands)
+    dialog.shortcut_table.selectRow(0)
+    dialog._restore_shortcut()
+    assert dialog.shortcut_editor.keySequence() == QKeySequence("Ctrl+K")
     dialog.accept()
     assert dialog.result() == 0
     assert "conflict" in dialog.shortcut_status.text().lower()
+    assert settings.get_shortcut_overrides() == {"a": "Ctrl+L"}
     dialog.reject()
     app.processEvents()
 

@@ -79,19 +79,28 @@ def test_keyboard_cancel_preserves_policy_and_dialog_fits_screen(app):
     control = OutputLimitsControl()
     before = control.policy()
     observed = []
+    control.show()
+    app.processEvents()
 
     def interact():
         dialog = app.activeModalWidget()
         panel = dialog.findChild(OutputLimitsPanel)
         available = dialog.screen().availableGeometry()
         observed.append(dialog.width() <= available.width() and dialog.height() <= available.height())
+        dialog.activateWindow()
         panel.pdf.setValue(123)
         panel.pdf.setFocus()
+        app.processEvents()
+        original_focus = app.focusWidget()
         QTest.keyClick(panel.pdf, Qt.Key.Key_Tab)
-        observed.append(app.focusWidget() is not None)
+        focus = app.focusWidget()
+        observed.append(focus is not None and focus is not original_focus and dialog.isAncestorOf(focus))
         QTest.keyClick(dialog, Qt.Key.Key_Escape)
 
-    QTimer.singleShot(20, interact)
-    control.configure()
+    try:
+        QTimer.singleShot(20, interact)
+        control.configure()
+    finally:
+        control.close()
     assert observed == [True, True]
     assert control.policy() == before

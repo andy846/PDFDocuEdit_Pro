@@ -8,10 +8,26 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, QProcess, QProcessEnvironment, QRunnable, QThreadPool, QTimer, pyqtSignal
 
-from .contracts import FrameDecoder, ProtocolError, encode, envelope, validate
+from .artifacts import (
+    check_export_reply,
+    check_render_reply,
+    discard_export_artifact,
+    discard_render_artifact,
+)
+from .contracts import (
+    PAGE_OPERATIONS,
+    RENDER_OPERATIONS,
+    SEARCH_OPERATIONS,
+    FrameDecoder,
+    ProtocolError,
+    encode,
+    envelope,
+    validate,
+)
+from .enabled import bundled_worker
 from .publication import OutputGuard
 from .resources import AGGREGATE_LIMIT, WindowsJob, private_bytes
-from .snapshot import Snapshot, local_file
+from .snapshot import Snapshot, capture_signatures, local_file, reap_orphans
 
 
 class _Prepared(QObject):
@@ -24,6 +40,7 @@ class _Prepare(QRunnable):
         self.source, self.parent = session.source, parent
         self.cancel, self.signals = session._prepare_cancel, session._prepared
         self.form_defs = session.options.get("form_defs", ())
+        self.open_signatures = session.open_signatures
 
     def run(self):
         def check():
@@ -31,6 +48,10 @@ class _Prepare(QRunnable):
                 raise InterruptedError("AFP preparation cancelled.")
         try:
             snapshot = Snapshot.create(self.source, self.parent, check_cancelled=check, form_defs=self.form_defs)
+            if snapshot.original_signatures != self.open_signatures:
+                snapshot.cleanup()
+                self.signals.done.emit(None, "Source or FormDef changed during open. Reopen the current files.")
+                return
         except Exception as error:
             self.signals.done.emit(None, type(error).__name__)
         else:
@@ -41,12 +62,14 @@ class Session(QObject):
     changed = pyqtSignal()
     result = pyqtSignal(str, dict)
     progress = pyqtSignal(float, str)
+    search_progress = pyqtSignal(int, float, str)
 
     def __init__(self, supervisor, source, options):
         super().__init__(supervisor)
         self.supervisor, self.source, self.options = supervisor, source, options
         self.state, self.error = "preparing", ""
         self.snapshot, self.handle, self.process, self.job = None, None, None, None
+        self.open_signatures = ()
         self.generation, self.pid = 0, 0
         self._request, self._queued = None, None
         self._preparing = False
@@ -142,8 +165,28 @@ class Session(QObject):
                 if self._request is None or frame["request_id"] != self._request["request_id"] or frame["operation"] != self._request["operation"]:
                     raise ProtocolError("Unrelated AFP worker callback.")
                 kind, payload, operation = frame["kind"], frame["payload"], frame["operation"]
+                if kind == "result":
+                    check_export_reply(self._request, payload)
+                    if operation in RENDER_OPERATIONS:
+                        check_render_reply(self._request, payload)
+                if operation in RENDER_OPERATIONS and kind in {"result", "error"}:
+                    payload["preview_request"] = self._request["payload"]
+                if operation in PAGE_OPERATIONS and kind in {"result", "error"}:
+                    payload["afp_request"] = self._request["payload"]
+                if operation == "media" and kind == "error":
+                    payload["media_sequence"] = self._request["payload"].get("sequence")
+                if operation in SEARCH_OPERATIONS and kind in {"result", "error"}:
+                    payload["search_sequence"] = self._request["payload"].get("sequence")
                 if not self.supervisor.access_allowed:
                     if kind in {"result", "error"}:
+                        if kind == "result" and self.applying_profile():
+                            self._fail("Profile state changed during sign-out. Reopen this AFP document.")
+                            continue
+                        if kind == "result" and operation in {"report", "profile"}:
+                            ref = payload.get("artifact" if operation == "report" else "profile_artifact")
+                            discard_export_artifact(self.snapshot.directory, ref, self.snapshot.sha256)
+                        if kind == "result" and operation in RENDER_OPERATIONS:
+                            discard_render_artifact(self.snapshot.directory, payload.get("artifact"), self.snapshot.sha256)
                         self._request = None
                         self.deadline_timer.stop()
                         self.cancel_timer.stop()
@@ -152,7 +195,15 @@ class Session(QObject):
                         self.changed.emit()
                     continue
                 if kind == "progress":
-                    self.progress.emit(float(payload.get("fraction", 0)), str(payload.get("message", ""))[:160])
+                    if operation == "batch_pdf_render":
+                        self.deadline_timer.start(900000)
+                    fraction = float(payload.get("fraction", 0))
+                    message = str(payload.get("message", ""))[:160]
+                    sequence = self._request["payload"].get("sequence")
+                    if operation in SEARCH_OPERATIONS and type(sequence) is int:
+                        self.search_progress.emit(sequence, fraction, message)
+                    else:
+                        self.progress.emit(fraction, message)
                 elif kind in {"result", "error"}:
                     self.cancel_timer.stop()
                     self.deadline_timer.stop()
@@ -174,6 +225,10 @@ class Session(QObject):
         except (ValueError, TypeError, OSError):
             self._fail("AFP worker returned an invalid or stale response.")
 
+    def applying_profile(self):
+        request = self._request
+        return bool(request and request["operation"] == "profile" and not request["payload"].get("save"))
+
     def cancel(self):
         if self._preparing:
             self._prepare_cancel.set()
@@ -183,8 +238,13 @@ class Session(QObject):
             self.error = "AFP task cancelled."
             self.changed.emit()
         if self._request and self.snapshot:
-            (self.snapshot.directory / (self._request["request_id"] + ".cancel")).write_bytes(b"cancel")
-            self.cancel_timer.start(5000)
+            if not self.cancel_timer.isActive():
+                self.cancel_timer.start(5000)
+            try:
+                (self.snapshot.directory / (self._request["request_id"] + ".cancel")).write_bytes(b"cancel")
+            except OSError:
+                # The watchdog can stop our owned worker even if disk signalling fails.
+                pass
 
     def _cancel_timeout(self):
         if self.state == "closing":
@@ -237,7 +297,8 @@ class Session(QObject):
         self.changed.emit()
         if self.process and self.process.state() != QProcess.ProcessState.NotRunning:
             self.process.closeWriteChannel()
-            self.cancel_timer.start(5000)
+            if not self.cancel_timer.isActive():
+                self.cancel_timer.start(5000)
         elif not self._preparing:
             self._cleanup()
 
@@ -272,17 +333,26 @@ class Supervisor(QObject):
         self.outputs = OutputGuard()
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(2)
+        self.pool.start(lambda: reap_orphans(self.directory))
 
     def command(self, snapshot):
+        environment = QProcessEnvironment.systemEnvironment()
+        arguments = [str(snapshot.directory), snapshot.session_id, snapshot.sha256]
+        environment.insert("PYTHONIOENCODING", "utf-8")
         if getattr(sys, "frozen", False):
-            raise ValueError("AFP frozen runtime has not been packaged and validated.")
+            program = bundled_worker(verify=True)
+            if program is None:
+                raise ValueError("The bundled AFP runtime is unavailable or invalid.")
+            environment.remove("PYTHONPATH")
+            environment.remove("PYTHONHOME")
+            environment.insert("PYINSTALLER_RESET_ENVIRONMENT", "1")
+            return str(program), arguments, environment
         root = Path(__file__).resolve().parents[1]
         engine = root.parent / "AFP-Production-Studio"
         environment_root = engine / ".venv-dev"
         program = Path(sys._base_executable)
         if not (environment_root / "Scripts/python.exe").is_file() or not program.is_file() or sys.version_info[:2] != (3, 12):
             raise ValueError("Independent D-drive AFP development runtime is unavailable.")
-        environment = QProcessEnvironment.systemEnvironment()
         # Windows venv python.exe is a launcher which spawns another process.
         # Start the verified shared base interpreter directly, with only AFP's
         # site-packages, so Job Object admission precedes engine imports and
@@ -290,15 +360,18 @@ class Supervisor(QObject):
         environment.insert("PYTHONPATH", os.pathsep.join([str(root), str(engine / "backend"),
             str(engine / "backend/vendor/readafp/src"), str(environment_root / "Lib/site-packages")]))
         environment.insert("PYTHONNOUSERSITE", "1")
-        environment.insert("PYTHONIOENCODING", "utf-8")
-        return str(program), ["-S", "-m", "afp.worker_entry", str(snapshot.directory), snapshot.session_id, snapshot.sha256], environment
+        return str(program), ["-S", "-m", "afp.worker_entry", *arguments], environment
 
     def open(self, source, options=None):
         if not self.access_allowed:
             raise ValueError("Sign in again before opening an AFP document.")
         if self.closing or len(self.sessions) >= 4:
             raise ValueError("Close an AFP document first; at most four may be open.")
-        session = Session(self, local_file(source), options or {})
+        options = options or {}
+        source = local_file(source)
+        signatures = capture_signatures((source, *options.get("form_defs", ())))
+        session = Session(self, source, options)
+        session.open_signatures = signatures
         self.outputs.register(id(session), [session.source, *session.options.get("form_defs", ())])
         self.sessions.append(session)
         self._prepare(session)
@@ -327,7 +400,7 @@ class Supervisor(QObject):
                     session._begin()
                     active += 1
                 except (ValueError, OSError):
-                    session._fail("AFP development runtime is unavailable or not validated.")
+                    session._fail("AFP runtime is unavailable or could not be verified.")
 
     def shutdown(self):
         self.closing = True

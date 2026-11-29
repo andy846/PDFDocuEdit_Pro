@@ -19,10 +19,28 @@ PDF Editing & Print Production Suite — v__APP_VERSION__
 ## Overview
 
 PDFDocuEdit Pro combines PDF editing and print-production tools in one main
-window. PDF Workspace handles document editing; Document Designer handles
-reusable templates, variable data, PDF overlays and Visual Workflow. Documents
+window. PDF Workspace handles document editing. Document Designer handles
+reusable templates, variable data, PDF overlays and Visual Workflow. AFP Studio
+is a separate Windows workspace for AFP inspection and conversion. Documents
 and customer data are processed locally. The current production distribution
 supports Windows x64, with an account-enabled Apple Silicon Mac testing build (not Apple notarized).
+
+## New in v3.20.0: AFP Studio on Windows
+
+* Open an AFP in **AFP Studio**. Select Standard or RDW input and add any
+  external FormDef the job requires in the open settings.
+* Inspect pages, groups, structured fields, resources and **Media / CALL TRAY**.
+  The AFP tray selector and the Printer Profile mapping are shown separately.
+* Preview uses verified embedded glyph outlines when available and refines
+  up to 300 DPI as needed. Check **Preview Findings** for omissions or
+  approximations. Use **Ctrl+F** for page text or AFP index search.
+* **Batch → Batch AFP Report…** exports an Excel summary by file, including
+  page and group counts and paper usage where it can be determined.
+* **Batch → Convert AFP to PDF…** exports standalone 300 DPI lossless PDFs.
+  **PDF + Canon JDF** requires a Canon Press Profile and separate device proof.
+  Font or text blockers list affected pages for review.
+* Use **Customize shortcuts…** to change AFP shortcuts. AFP file access and
+  background jobs stay within AFP Studio.
 
 ## New in v3.1.3: Smooth popup edges and completed export progress
 

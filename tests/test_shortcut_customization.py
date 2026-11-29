@@ -64,6 +64,27 @@ def _commands() -> list[Command]:
     ]
 
 
+def test_filtered_shortcuts_select_visible_command_and_save_key_on_ok(tmp_path: Path) -> None:
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
+    settings = SettingsManager(tmp_path / "settings.json")
+    commands = _commands() + [Command("afp.batch_pdf", "Convert AFP to PDF", "", "AFP Studio", lambda: None, scope="afp")]
+    dialog = PreferencesDialog(settings, commands=commands)
+    dialog.shortcut_filter.setText("Open")
+    assert dialog._selected_shortcut_id() == "open"
+    dialog.shortcut_filter.setText("AFP Studio")
+    assert dialog._selected_shortcut_id() == "afp.batch_pdf"
+    dialog.shortcut_filter.setText("no matching command")
+    assert dialog._selected_shortcut_id() is None and not dialog.shortcut_editor.isEnabled()
+    dialog.shortcut_filter.setText("AFP Studio")
+    assert dialog.shortcut_editor.isEnabled()
+    QTest.keyClick(dialog.shortcut_editor, Qt.Key.Key_B,
+                   Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+    dialog.accept()
+    assert SettingsManager(settings.path).get_shortcut_overrides() == {"afp.batch_pdf": "Ctrl+Alt+B"}
+
+
 def test_preferences_assigns_persists_and_restores_shortcut(tmp_path: Path) -> None:
     _app()
     settings = SettingsManager(tmp_path / "settings.json")

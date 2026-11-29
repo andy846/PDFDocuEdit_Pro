@@ -31,8 +31,13 @@ def export_print_package(directory,plan,pdf_name="production.pdf",*,is_cancelled
     return export_rows(directory,plan.media.to_dict(),plan_rows(plan),plan.output_pages,pdf_name,is_cancelled=is_cancelled,write_ticket=write_ticket)
 
 
-def export_rows(directory,media,rows,expected_pages,pdf_name,*,is_cancelled=None,write_ticket=True):
+def export_rows(directory,media,rows,expected_pages,pdf_name,*,is_cancelled=None,write_ticket=True,binding_edge=None,
+                simplex_front=False):
     spec=MediaSpec.from_dict(media)
+    if binding_edge is not None and (not spec.duplex or binding_edge not in ("Left","Top")):
+        raise CompositionError("Invalid Canon duplex binding edge.")
+    if type(simplex_front) is not bool or (simplex_front and spec.duplex):
+        raise CompositionError("Invalid Canon simplex print surface.")
     profile=PrinterProfile.from_dict(spec.printer_profile)
     if profile.backend=="postscript":
         from .postscript import ghostscript_executable
@@ -67,7 +72,8 @@ def export_rows(directory,media,rows,expected_pages,pdf_name,*,is_cancelled=None
         if count!=expected_pages or (spec.duplex and count%2):
             raise CompositionError("Media reconciliation: page count or duplex pairing mismatch.")
         db.commit()
-        ticket=_ticket(spec,profile,db,is_cancelled=is_cancelled) if write_ticket else b""
+        ticket=_ticket(spec,profile,db,is_cancelled=is_cancelled,binding_edge=binding_edge,
+                       simplex_front=simplex_front) if write_ticket else b""
     if len(ticket)>profile.max_ticket_bytes:
         raise CompositionError("Canon reference ticket exceeds the configured size limit. Reduce complete records / envelopes per split file.")
     check_cancel(is_cancelled)
@@ -103,7 +109,7 @@ def export_rows(directory,media,rows,expected_pages,pdf_name,*,is_cancelled=None
     return summary
 
 
-def _ticket(spec,profile,db,*,is_cancelled=None):
+def _ticket(spec,profile,db,*,is_cancelled=None,binding_edge=None,simplex_front=False):
     budget=[0]
     def node(parent,name,**attributes):
         budget[0]+=2*len(name)+8+sum(len(str(k))+len(str(v))+4 for k,v in attributes.items())
@@ -114,8 +120,11 @@ def _ticket(spec,profile,db,*,is_cancelled=None):
         "Category":"DigitalPrinting","Version":"1.3","Status":"Waiting","Activation":"Active"})
     node(root,"Comment",Name="Instruction").text="Reference profile - inspect Media Catalog mappings and proof print before production."
     pool=node(root,"ResourcePool")
+    sides="OneSidedFront" if simplex_front else "OneSided"
     layout=node(pool,"LayoutPreparationParams",ID="layout",Class="Parameter",Status="Available",
-                Sides="TwoSidedFlipY" if spec.duplex else "OneSided")
+                Sides="TwoSidedFlipY" if spec.duplex else sides)
+    if binding_edge is not None:
+        layout.set("BindingEdge", binding_edge)
     params=node(pool,"DigitalPrintingParams",ID="print",Class="Parameter",Status="Available",PartIDKeys="RunIndex")
     links=node(root,"ResourceLinkPool")
     node(links,"LayoutPreparationParamsLink",rRef=layout.attrib["ID"],Usage="Input")

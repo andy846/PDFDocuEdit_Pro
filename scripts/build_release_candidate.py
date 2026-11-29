@@ -35,9 +35,15 @@ def candidate_record(output, target, files, checks, *, scope="all"):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--updates-only", action="store_true")
+    parser.add_argument("--afp-runtime", type=Path,
+                        help="Independently built AFP runtime matching the Windows candidate engine pin")
     args = parser.parse_args()
     if args.updates_only and sys.platform != "win32":
         raise UpdateError("Update-only candidates require Windows x64.")
+    if args.afp_runtime is not None and sys.platform != "win32":
+        raise UpdateError("AFP runtime packaging requires Windows x64.")
+    if sys.platform == "win32" and (ROOT / "build_assets/afp_engine.json").exists() and args.afp_runtime is None:
+        raise UpdateError("Build the pinned AFP worker and supply --afp-runtime for this Windows candidate.")
     changes = subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True).splitlines()
     # The Mac native preparer refreshes this tracked runtime manifest, not code.
     allowed = {"build_assets/composition/BUNDLE_INFO.json"} if sys.platform == "darwin" else set()
@@ -58,8 +64,11 @@ def main():
         from scripts.build_managed_installer import build_installer, extract_deployment
         from scripts.private_auth_packaged_qa import shell
         from scripts.update_release import build_launcher, create_legacy_auth_bridge, create_packages
-        subprocess.run([sys.executable, "-m", "scripts.build", "--composition",
-                        "--updates-only" if args.updates_only else "--portable-only"], cwd=ROOT, check=True)
+        command = [sys.executable, "-m", "scripts.build", "--composition",
+                   "--updates-only" if args.updates_only else "--portable-only"]
+        if args.afp_runtime is not None:
+            command += ["--afp-runtime", str(args.afp_runtime.resolve(strict=True))]
+        subprocess.run(command, cwd=ROOT, check=True)
         app = ROOT / "dist/PDFDocuEdit Pro"
         _clean_portable_tree(app)
         assert_public_distribution(app)
@@ -96,6 +105,14 @@ def main():
                 raise UpdateError("Unauthenticated frozen worker was admitted.")
             denied.append(flag)
         checks.update(worker_admission=denied, native_packaging=True)
+        if args.afp_runtime is not None:
+            from tempfile import TemporaryDirectory
+
+            from scripts.build_afp_worker import verify_admission
+            runtime = app / "afp-runtime"
+            with TemporaryDirectory(prefix="pdfdocuedit-afp-admission-") as scratch:
+                verify_admission(runtime / "AFPWorker.exe", Path(scratch), target.auth_project)
+            checks["afp_worker"] = json.loads((runtime / "BUNDLE_INFO.json").read_text(encoding="utf-8"))
         evidence = ROOT / "build/ci-release/result.json"
     elif sys.platform == "darwin":
         from scripts.build_macos_managed import main as managed

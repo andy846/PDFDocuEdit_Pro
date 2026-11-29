@@ -14,6 +14,19 @@ class Rows(QAbstractTableModel):
         self.rows = rows
         self.endResetModel()
 
+    def append(self, row):
+        index = len(self.rows)
+        self.beginInsertRows(EMPTY_INDEX, index, index)
+        self.rows.append(row)
+        self.endInsertRows()
+
+    def update_rows(self, start, rows):
+        if not rows:
+            return
+        end = start + len(rows)
+        self.rows[start:end] = rows
+        self.dataChanged.emit(self.index(start, 0), self.index(end - 1, len(self.columns) - 1))
+
     def rowCount(self, parent=EMPTY_INDEX):
         return 0 if parent.isValid() else len(self.rows)
 

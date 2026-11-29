@@ -7,8 +7,15 @@ import uuid
 
 VERSION = 1
 MAX_FRAME = 1024 * 1024
-OPERATIONS = frozenset({"open", "fields", "render", "preflight", "statistics",
-                        "search", "profile", "report", "close"})
+TEXT_SEARCH_RESULT_LIMIT = 200
+SEARCH_OPERATIONS = frozenset({"search", "search_index", "index_tag_details"})
+RENDER_OPERATIONS = frozenset({"render", "sheet_render", "capture_preview"})
+PDF_BATCH_OPERATIONS = frozenset({"batch_pdf_plan", "batch_pdf_render"})
+PAGE_OPERATIONS = frozenset({"navigate_index", "page_context", "resource_details", "sheet_preview"})
+OPERATIONS = frozenset({"open", "fields", "preflight", "recheck", "media", "media_definitions", "statistics",
+                        "profile", "report", "batch_summary", "close"}) | (
+                            SEARCH_OPERATIONS | RENDER_OPERATIONS | PAGE_OPERATIONS | PDF_BATCH_OPERATIONS
+                        )
 KINDS = frozenset({"request", "result", "progress", "error"})
 
 

@@ -26,6 +26,11 @@ class WorkspaceMode(StrEnum):
 
 class ModeSwitcher(QFrame):
     modeRequested = pyqtSignal(str)
+    LABELS = {
+        WorkspaceMode.PDF: ("PDF", "PDF Workspace"),
+        WorkspaceMode.DESIGNER: ("Designer", "Document Designer"),
+        WorkspaceMode.AFP: ("AFP", "AFP Studio"),
+    }
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -45,10 +50,11 @@ class ModeSwitcher(QFrame):
         self.group = QButtonGroup(self)
         self.buttons = {}
         from afp.enabled import is_enabled as afp_enabled
-        labels = [(WorkspaceMode.PDF, "PDF Workspace"), (WorkspaceMode.DESIGNER, "Document Designer")]
+        modes = [WorkspaceMode.PDF, WorkspaceMode.DESIGNER]
         if afp_enabled():
-            labels.append((WorkspaceMode.AFP, "AFP Studio"))
-        for mode, label in labels:
+            modes.append(WorkspaceMode.AFP)
+        for mode in modes:
+            label = self.LABELS[mode][1]
             button = QPushButton(label, self)
             button.setCheckable(True)
             button.setAccessibleName(label + " mode")
@@ -97,17 +103,26 @@ class ModeSwitcher(QFrame):
             self.busy[mode] = bool(busy)
             self._labels()
 
+    def expanded_width(self, *, include_afp=True):
+        width = self.sizeHint().width()
+        for mode, button in self.buttons.items():
+            if mode == WorkspaceMode.AFP and not include_afp:
+                width -= button.sizeHint().width()
+                continue
+            metrics = button.fontMetrics()
+            suffix = " ●" if self.busy[mode] else ""
+            width += (metrics.horizontalAdvance(self.LABELS[mode][1] + suffix)
+                      - metrics.horizontalAdvance(button.text()))
+        return width
+
     def _labels(self):
-        labels = {WorkspaceMode.PDF: ("PDF", "PDF Workspace"),
-                  WorkspaceMode.DESIGNER: ("Designer", "Document Designer"),
-                  WorkspaceMode.AFP: ("AFP", "AFP Studio")}
         for mode, button in self.buttons.items():
             compact = self.compact
             if mode == WorkspaceMode.DESIGNER and self.parentWidget().width() >= 900:
                 compact = False
-            label = labels[mode][0 if compact else 1]
+            label = self.LABELS[mode][0 if compact else 1]
             button.setText(label + (" ●" if self.busy[mode] else ""))
-            button.setToolTip(labels[mode][1] + (" · Background work is running" if self.busy[mode] else ""))
+            button.setToolTip(self.LABELS[mode][1] + (" · Background work is running" if self.busy[mode] else ""))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

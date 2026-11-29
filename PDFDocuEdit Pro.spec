@@ -45,7 +45,8 @@ if sys.platform == "darwin" or _auth_enabled:
     datas.append((str(_update_folder / "update-target.json"), "."))
 for _package in ("cryptography", "cffi", "pycparser"):
     datas.extend(copy_metadata(_package))
-if (ROOT / "build_assets" / "update_build.json").exists():
+if (not os.environ.get("PDFDOCUEDIT_ISOLATED_WINDOWS_BUILD")
+        and (ROOT / "build_assets" / "update_build.json").exists()):
     datas.append((str(ROOT / "build_assets" / "update_build.json"), "."))
 if _win_icon_alt.exists():
     datas.append((str(_win_icon_alt), "."))

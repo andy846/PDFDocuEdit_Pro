@@ -30,6 +30,7 @@ PDFdocuEdit_Pro_backup/
 build_assets/
 !build_assets/
 build_assets/*
+!build_assets/afp_engine.json
 !build_assets/verapdf/
 build_assets/verapdf/*
 !build_assets/verapdf/BUNDLE_INFO.json

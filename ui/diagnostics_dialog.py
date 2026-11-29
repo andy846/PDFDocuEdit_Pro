@@ -135,7 +135,7 @@ class PreferencesDialog(ResponsiveDialog):
         )
         self._shortcut_defaults = {
             command.id: self._canonical_shortcut(
-                command.default_shortcut or command.shortcut
+                command.shortcut if command.default_shortcut is None else command.default_shortcut
             )
             for command in self._commands
         }
@@ -143,6 +143,7 @@ class PreferencesDialog(ResponsiveDialog):
             command.id: self._canonical_shortcut(command.shortcut)
             for command in self._commands
         }
+        self._edited_shortcuts = set()
         self.setMinimumWidth(720 if self._commands else 440)
         self.setMinimumHeight(680 if self._commands else 0)
         self.resize(960 if self._commands else 560, 800 if self._commands else 650)
@@ -257,6 +258,7 @@ class PreferencesDialog(ResponsiveDialog):
         restore = QPushButton("Restore default")
         restore.clicked.connect(self._restore_shortcut)
         editor_row.addWidget(restore)
+        self._shortcut_edit_controls = (self.shortcut_editor, assign, clear, restore)
         shortcuts_layout.addLayout(editor_row)
 
         reset_row = QHBoxLayout()
@@ -321,19 +323,20 @@ class PreferencesDialog(ResponsiveDialog):
                 ),
             )
         self._filter_shortcuts(self.shortcut_filter.text())
-        if self.shortcut_table.rowCount():
-            self.shortcut_table.selectRow(0)
 
     def _selected_shortcut_id(self) -> str | None:
         row = self.shortcut_table.currentRow()
-        item = self.shortcut_table.item(row, 0) if row >= 0 else None
+        item = self.shortcut_table.item(row, 0) if row >= 0 and not self.shortcut_table.isRowHidden(row) else None
         value = item.data(Qt.ItemDataRole.UserRole) if item else None
         return str(value) if value else None
 
     def _shortcut_selection_changed(self) -> None:
         command_id = self._selected_shortcut_id()
+        for control in self._shortcut_edit_controls:
+            control.setEnabled(command_id is not None)
         if command_id is None:
             self.shortcut_editor.clear()
+            self.shortcut_status.setText("No matching commands.")
             return
         self.shortcut_editor.setKeySequence(
             QKeySequence(self._shortcut_values.get(command_id, ""))
@@ -344,18 +347,26 @@ class PreferencesDialog(ResponsiveDialog):
 
     def _filter_shortcuts(self, query: str) -> None:
         needle = query.strip().casefold()
+        first_visible = None
         for row in range(self.shortcut_table.rowCount()):
             values = [
                 self.shortcut_table.item(row, column).text().casefold()
                 for column in range(self.shortcut_table.columnCount())
                 if self.shortcut_table.item(row, column) is not None
             ]
-            self.shortcut_table.setRowHidden(
-                row, bool(needle and not any(needle in value for value in values))
-            )
+            hidden = bool(needle and not any(needle in value for value in values))
+            self.shortcut_table.setRowHidden(row, hidden)
+            if first_visible is None and not hidden:
+                first_visible = row
+        if first_visible is None:
+            self.shortcut_table.selectionModel().clear()
+            self._shortcut_selection_changed()
+        elif self._selected_shortcut_id() is None:
+            self.shortcut_table.selectRow(first_visible)
 
     def _set_shortcut_value(self, command_id: str, value: str) -> None:
         self._shortcut_values[command_id] = value
+        self._edited_shortcuts.add(command_id)
         for row in range(self.shortcut_table.rowCount()):
             item = self.shortcut_table.item(row, 0)
             if item and item.data(Qt.ItemDataRole.UserRole) == command_id:
@@ -416,15 +427,23 @@ class PreferencesDialog(ResponsiveDialog):
 
     def _reset_all_shortcuts(self) -> None:
         self._shortcut_values = self._shortcut_defaults.copy()
+        self._edited_shortcuts.update(self._shortcut_values)
         self._populate_shortcuts()
         self.shortcut_status.setText("All shortcuts restored to their defaults.")
 
     def shortcut_overrides(self) -> dict[str, str]:
-        return {
-            command_id: value
-            for command_id, value in self._shortcut_values.items()
-            if value != self._shortcut_defaults.get(command_id, "")
-        }
+        saved = self.settings.get_shortcut_overrides()
+        overrides = {key: value for key, value in saved.items() if key not in self._shortcut_values}
+        for command in self._commands:
+            key = command.id
+            value = self._shortcut_values[key]
+            if command.scope == "afp" and key not in self._edited_shortcuts:
+                # A global binding can temporarily suppress the AFP key.
+                if key in saved:
+                    overrides[key] = saved[key]
+            elif value != self._shortcut_defaults[key]:
+                overrides[key] = value
+        return overrides
 
     @staticmethod
     def _offset_spin(value: float) -> QDoubleSpinBox:
@@ -497,6 +516,11 @@ class PreferencesDialog(ResponsiveDialog):
 
     def accept(self) -> None:
         from core.commands import find_shortcut_conflict
+        command_id = self._selected_shortcut_id()
+        if (command_id is not None
+                and self._canonical_shortcut(self.shortcut_editor.keySequence()) != self._shortcut_values[command_id]
+                and not self._assign_shortcut()):
+            return
         conflict = find_shortcut_conflict(self._commands, self._shortcut_values)
         if conflict:
             self.shortcut_status.setText(f"Shortcut conflict: {conflict[0].label} / {conflict[1].label}.")

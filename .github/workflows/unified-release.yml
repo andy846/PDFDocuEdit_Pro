@@ -46,11 +46,30 @@ jobs:
         env:
           RELEASE_SCOPE: ${{ inputs.release_scope || 'all' }}
         run: |
+          $candidateArgs = @()
           if ($env:RELEASE_SCOPE -eq 'windows-update') {
-            python -m scripts.build_release_candidate --updates-only
-          } else {
-            python -m scripts.build_release_candidate
+            $candidateArgs += '--updates-only'
           }
+          if (Test-Path -LiteralPath 'build_assets/afp_engine.json') {
+            $pin = Get-Content -LiteralPath 'build_assets/afp_engine.json' -Raw | ConvertFrom-Json
+            if ($pin.schema -ne 1 -or $pin.engine_commit -cnotmatch '^[0-9a-f]{40}$') {
+              throw 'Invalid AFP engine pin.'
+            }
+            python -m pip install 'uv==0.12.10'
+            if ($LASTEXITCODE -ne 0) { throw 'AFP worker build environment could not be installed.' }
+            $uv = (Get-Command uv -CommandType Application).Source
+            $engine = Join-Path $PWD 'build/afp-engine-source'
+            git init $engine
+            if ($LASTEXITCODE -ne 0) { throw 'AFP source repository could not be initialized.' }
+            git -C $engine fetch --depth=1 'https://github.com/andy846/AFP-Production-Studio.git' $pin.engine_commit
+            if ($LASTEXITCODE -ne 0) { throw 'Pinned AFP engine commit is unavailable to CI.' }
+            $workerOutput = Join-Path $PWD 'build/afp-worker-candidate'
+            python -m scripts.build_afp_worker --engine $engine --commit $pin.engine_commit --output $workerOutput --uv $uv
+            if ($LASTEXITCODE -ne 0) { throw 'Pinned AFP worker build failed.' }
+            $candidateArgs += @('--afp-runtime', (Join-Path $workerOutput 'afp-runtime'))
+          }
+          python -m scripts.build_release_candidate @candidateArgs
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()
         with:

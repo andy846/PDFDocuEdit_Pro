@@ -41,6 +41,18 @@
 若 `.venv-dev` 缺少，入口會停止並指出原因，不偷偷使用另一份 Python。
 此入口是 Windows 開發用途，不改變正式安裝版、檔案關聯或 macOS 啟動方式。
 
+### Windows 雙擊開啟 AFP
+
+在支援 AFP Studio 的 D 槽開發版本中，執行一次下列命令，將 `.afp` 登記給目前的 Windows 帳戶。
+
+```powershell
+& .\.venv-dev\Scripts\python.exe -m scripts.register_afp_association
+```
+
+雙擊本機 `.afp` 會啟動 AFP Studio，或交給同一工作區已開啟的程式。
+雙擊使用一般 AFP 的預設讀取設定。需要 RDW、替代字碼或外部 FormDef 時，請使用 AFP Studio 的 **Open AFP**。
+若 Windows 已指定其他預設程式，可在 **設定 → 應用程式 → 預設應用程式** 搜尋 `.afp`，選擇 **PDFDocuEdit Pro AFP Studio (Development)**。
+
 ### 環境重建
 
 保留所有既有 `.venv*`；不要搬移虛擬環境。只有 `.venv-dev` 不存在時才建立：

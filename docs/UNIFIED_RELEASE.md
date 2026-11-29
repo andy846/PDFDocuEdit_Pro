@@ -84,6 +84,11 @@ Windows 使用 `scripts.regression_suite --group all`；Mac 使用 `scripts.maco
 帳戶項目、測試證據及附件 hash。CI 不接收正式更新私鑰或真實帳戶憑證。
 不要為了發布關閉測試、隱藏失敗或只保留部分回歸。
 
+Windows 來源含 `build_assets/afp_engine.json` 時，候選同時打包獨立 AFP Worker。
+CI 必須能取得鎖定的完整 AFP engine commit，並用 `scripts.build_afp_worker` 建立獨立環境及執行未登入進程測試。
+本機重建時可用同一工具從已有 AFP 倉庫提取指定 commit，再將輸出的 `afp-runtime` 目錄傳給
+`scripts.build_release_candidate --afp-runtime <目錄>`。上架前須完成 AFP 授權、相應原始碼及隨附聲明核對，見 [AFP 整合計劃](AFP_INTEGRATION_MASTER_PLAN.md)。
+
 **時間管理：**兩平台目前已平行執行，Mac 有原生元件快取。
 Windows 依賴快取及跨次測試結果自動重用尚未完成；不能把規劃當作現有功能。
 本機針對性開發測試不替代此階段完整發布驗收，也毋須再額外做一遍本機完整回歸。

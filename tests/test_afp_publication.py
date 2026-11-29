@@ -26,6 +26,33 @@ def test_report_publication_protects_other_open_source_and_hardlink(tmp_path):
         snapshot.cleanup()
 
 
+def test_cancelled_export_discards_only_its_staged_artifact(tmp_path):
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from afp.artifacts import artifact
+    from afp.reports import Export
+
+    source = tmp_path / "source.afp"
+    source.write_bytes(b"synthetic")
+    snapshot = Snapshot.create(source, tmp_path)
+    staged = snapshot.directory / (uuid4().hex + ".csv")
+    staged.write_bytes(b"report")
+    unrelated = snapshot.directory / (uuid4().hex + ".csv")
+    unrelated.write_bytes(b"another report")
+    target = tmp_path / "output.csv"
+    pane = SimpleNamespace(session=SimpleNamespace(snapshot=snapshot))
+    try:
+        task = Export(pane, artifact(snapshot.directory, staged, "text/csv", snapshot.sha256), target, OutputGuard())
+        task.cancel()
+        task.run()
+        assert not target.exists() and not staged.exists()
+        assert unrelated.read_bytes() == b"another report"
+        assert snapshot.path.read_bytes() == source.read_bytes()
+    finally:
+        snapshot.cleanup()
+
+
 def test_late_source_registration_is_checked_at_publication(tmp_path):
     report, target = tmp_path / "staged.csv", tmp_path / "target.csv"
     report.write_bytes(b"report")

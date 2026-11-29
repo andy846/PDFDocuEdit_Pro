@@ -1,10 +1,12 @@
 """The development entry point must use its own checkout and environment."""
 import json
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from scripts import launch_dev
+from scripts import launch_dev, register_afp_association
 
 
 def workspace(tmp_path):
@@ -58,3 +60,36 @@ def test_check_does_not_start_application(tmp_path, monkeypatch, capsys):
     assert launch_dev.main(["--check"]) == 0
     assert json.loads(capsys.readouterr().out)["root"] == str(root)
     assert not (root / "build").exists()
+
+
+@pytest.mark.parametrize("choice", [None, "UserChoice", "UserChoiceLatest"])
+def test_register_afp_handles_spaces_and_respects_windows_user_choice(tmp_path, monkeypatch, choice):
+    root = workspace(tmp_path)
+    (root / "scripts").mkdir()
+    (root / "scripts/launch_dev.py").touch()
+    (root / "icon.ico").touch()
+    registry = {}
+
+    def open_key(hive, key):
+        if choice and key.endswith(f"\\{choice}"):
+            return nullcontext((hive, key))
+        raise FileNotFoundError(key)
+
+    fake_winreg = SimpleNamespace(
+        HKEY_CURRENT_USER="HKCU", REG_SZ=1,
+        OpenKey=open_key,
+        CreateKey=lambda hive, key: nullcontext((hive, key)),
+        SetValueEx=lambda key, name, _, kind, value: registry.__setitem__((*key, name), value),
+    )
+    module = register_afp_association
+    monkeypatch.setattr(module.sys, "platform", "win32")
+    monkeypatch.setitem(module.sys.modules, "winreg", fake_winreg)
+    monkeypatch.setattr(module, "application_root", lambda: root)
+    command = f'"{root / ".venv-dev/Scripts/pythonw.exe"}" "{root / "scripts/launch_dev.py"}" "%1"'
+    monkeypatch.setattr(module, "effective_command", lambda: "Another.exe" if choice else command)
+    monkeypatch.setattr(module.ctypes, "windll", SimpleNamespace(shell32=SimpleNamespace(SHChangeNotify=lambda *args: None)), raising=False)
+    result = module.register()
+    assert result["command"] == command
+    assert result["default_active"] == (choice is None)
+    assert registry[("HKCU", r"Software\Classes\.afp\OpenWithProgids", module.PROG_ID)] == ""
+    assert registry.get(("HKCU", r"Software\Classes\.afp", "")) == (None if choice else module.PROG_ID)

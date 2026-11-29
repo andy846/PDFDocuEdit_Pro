@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path, PureWindowsPath
 
 from .snapshot import local_file, no_reparse
 
 MAX_ARTIFACT = 128 * 1024 * 1024
+MAX_PDF_BYTES = 2_000_000_000
+EXPORT_ARTIFACT = re.compile(r"[0-9a-f]{32}\.(?:csv|xlsx|json)")
+RENDER_ARTIFACT = re.compile(r"[0-9a-f]{32}\.png")
 
 
 def _path(root, relative):
@@ -33,6 +37,44 @@ def artifact(root, path, media_type, source_sha256):
             "media_type": media_type, "source_sha256": source_sha256}
 
 
+def pdf_digest(stream, check_cancelled, limit, destination=None):
+    digest, size = hashlib.sha256(), 0
+    while chunk := stream.read(1024 * 1024):
+        check_cancelled()
+        size += len(chunk)
+        if size > limit:
+            raise ValueError("AFP PDF exceeds its output size limit.")
+        digest.update(chunk)
+        if destination is not None:
+            destination.write(chunk)
+    return size, digest.hexdigest()
+
+
+def pdf_artifact(root, path, source_sha256, check_cancelled, limit):
+    target = _path(root, path.name)
+    with target.open("rb") as stream:
+        size, digest = pdf_digest(stream, check_cancelled, limit)
+    return {"path": path.name, "bytes": size, "sha256": digest, "source_sha256": source_sha256}
+
+
+def pdf_artifact_path(root, ref, source_sha256, limit):
+    if (not isinstance(ref, dict) or ref.get("source_sha256") != source_sha256
+            or not re.fullmatch(r"[0-9a-f]{32}\.pdf", str(ref.get("path", "")))):
+        raise ValueError("AFP PDF artifact does not belong to the source snapshot.")
+    source = _path(root, ref["path"])
+    if type(ref.get("bytes")) is not int or not 0 < ref["bytes"] <= limit or source.stat().st_size != ref["bytes"]:
+        raise ValueError("AFP PDF artifact size is invalid.")
+    return source
+
+
+def copy_pdf_artifact(root, ref, source_sha256, destination, check_cancelled, limit):
+    source = pdf_artifact_path(root, ref, source_sha256, limit)
+    with source.open("rb") as stream, destination.open("xb") as output:
+        size, digest = pdf_digest(stream, check_cancelled, limit, output)
+    if (size, digest) != (ref["bytes"], ref.get("sha256")):
+        raise ValueError("AFP PDF failed its integrity check.")
+
+
 def read_artifact(root, ref, source_sha256, *, max_bytes=MAX_ARTIFACT):
     if not isinstance(ref, dict) or ref.get("source_sha256") != source_sha256:
         raise ValueError("AFP artifact belongs to another source.")
@@ -45,3 +87,65 @@ def read_artifact(root, ref, source_sha256, *, max_bytes=MAX_ARTIFACT):
     if len(data) != size or hashlib.sha256(data).hexdigest() != ref.get("sha256"):
         raise ValueError("AFP artifact integrity check failed.")
     return data
+
+
+def discard_export_artifact(root, ref, source_sha256):
+    _discard_artifact(root, ref, source_sha256, EXPORT_ARTIFACT)
+
+
+def discard_render_artifact(root, ref, source_sha256):
+    _discard_artifact(root, ref, source_sha256, RENDER_ARTIFACT)
+
+
+def _discard_artifact(root, ref, source_sha256, allowed):
+    if not isinstance(ref, dict) or ref.get("source_sha256") != source_sha256:
+        return
+    name = ref.get("path")
+    if not isinstance(name, str) or not allowed.fullmatch(name):
+        return
+    try:
+        _path(root, name).unlink()
+    except (OSError, ValueError):
+        # A locked artifact is still covered by session cleanup.
+        pass
+
+
+def check_render_reply(request, response):
+    payload = request["payload"]
+    reference = response.get("artifact")
+    dpi = response.get("dpi")
+    if (not isinstance(reference, dict) or reference.get("path") != request["request_id"] + ".png"
+            or reference.get("source_sha256") != request["source_sha256"]
+            or response.get("page_index0") != payload.get("page_index0")
+            or type(dpi) is not int or not 72 <= dpi <= payload.get("dpi", 96)
+            or (request["operation"] == "capture_preview" and dpi != 300)):
+        raise ValueError("AFP preview does not belong to this request.")
+
+
+def check_export_reply(request, response):
+    operation, payload = request["operation"], request["payload"]
+    if operation == "report":
+        key, extension = "artifact", payload.get("format")
+        if extension not in ("csv", "xlsx"):
+            raise ValueError("Unexpected AFP report format.")
+    elif operation == "profile" and payload.get("save") is True and payload.get("profile") is not None:
+        key, extension = "profile_artifact", "json"
+    elif operation == "batch_pdf_plan":
+        key, extension = "artifact", "json"
+    elif operation == "batch_pdf_render":
+        ref = response.get("artifact")
+        if (not isinstance(ref, dict) or ref.get("path") != request["request_id"] + ".pdf"
+                or ref.get("source_sha256") != request["source_sha256"]
+                or type(ref.get("bytes")) is not int or not 0 < ref["bytes"] <= MAX_PDF_BYTES
+                or not re.fullmatch(r"[0-9a-f]{64}", str(ref.get("sha256", "")))):
+            raise ValueError("AFP PDF artifact does not belong to this request.")
+        return
+    else:
+        if operation == "profile" and "profile_artifact" in response:
+            raise ValueError("Unexpected AFP profile artifact.")
+        return
+    ref = response.get(key)
+    expected = request["request_id"] + "." + extension
+    if (not isinstance(ref, dict) or ref.get("path") != expected or not EXPORT_ARTIFACT.fullmatch(expected)
+            or ref.get("source_sha256") != request["source_sha256"]):
+        raise ValueError("AFP export artifact does not belong to this request.")

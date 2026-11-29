@@ -19,6 +19,15 @@ class _PopupSurfaceEvents(QObject):
     def prepare_menu(self):
         self.prepare(self.sender())
 
+    @staticmethod
+    def _style_combo(widget):
+        from .components import combo_popup_style
+
+        surface = combo_popup_style()
+        if widget.styleSheet() != surface:
+            widget.setProperty('pdfdocueditPopupSurface', 'combo')
+            widget.setStyleSheet(surface)
+
     def prepare(self, widget):
         """Configure only a hidden popup, outside style polish/show handling.
 
@@ -33,13 +42,18 @@ class _PopupSurfaceEvents(QObject):
             return
         is_tip = (isinstance(widget, QLabel)
                   and widget.metaObject().className() == 'QTipLabel')
-        if not (isinstance(widget, QMenu) or is_tip or (
+        is_combo = (
             isinstance(widget, QFrame) and isinstance(widget.parentWidget(), QComboBox)
             and widget.windowType() == Qt.WindowType.Popup
-        )):
+        )
+        if not (isinstance(widget, QMenu) or is_tip or is_combo):
             return
         widget.setProperty('_popup_preparing', True)
         try:
+            # Qt sizes the dropdown before showing it. Only its own layout
+            # margins are included in that calculation, along with QSS borders.
+            if is_combo:
+                self._style_combo(widget)
             # Windows needs a frameless native surface for per-pixel alpha.
             # Preserve Popup/ToolTip type; never change an already-open window.
             # Set alpha BEFORE a flag change can recreate an existing HWND;
@@ -80,13 +94,7 @@ class _PopupSurfaceEvents(QObject):
         widget.setProperty('_popup_shape_busy', True)
         try:
             if kind == 'combo':
-                from .components import combo_popup_style
-                surface = combo_popup_style()
-                if widget.styleSheet() != surface:
-                    widget.setProperty('pdfdocueditPopupSurface', kind)
-                    widget.setStyleSheet(surface)
-                    if widget.layout() is not None:
-                        widget.layout().setContentsMargins(1, 1, 1, 1)
+                self._style_combo(widget)
             if widget.property('_popup_alpha'):
                 # Qt can reinstall a tooltip style mask during resize. A binary
                 # mask cuts off the alpha fringe and produces visible stairs.

@@ -70,3 +70,30 @@ def test_shell_open_during_approved_exit_does_not_create_project(monkeypatch):
     controller.ensure_host.assert_not_called()
     controller.request_mode.assert_not_called()
     viewer.queue_open_files.assert_not_called()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_afp_shell_open_uses_only_enabled_afp_workspace(monkeypatch, tmp_path, enabled):
+    monkeypatch.setattr(main, "afp_enabled", lambda: enabled, raising=False)
+    afp_path = str(tmp_path / "AFP Sample 測試.AFP")
+    assert main.pdf_arguments([afp_path]) == ([Path(afp_path)] if enabled else [])
+    controller = Mock(exit_approved=False)
+    viewer = SimpleNamespace(_mode_controller=controller, document_windows=None, queue_open_files=Mock())
+    main.route_open_files(viewer, [afp_path, "letter.pdf"])
+    viewer.queue_open_files.assert_called_once_with(["letter.pdf"])
+    if enabled:
+        controller.ensure_afp_host.return_value.open_path.assert_called_once_with(afp_path)
+        controller.request_mode.assert_called_once_with("afp")
+    else:
+        controller.ensure_afp_host.assert_not_called()
+        controller.request_mode.assert_not_called()
+
+
+def test_afp_development_launch_has_its_own_receiver(monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "afp_enabled", lambda: True)
+    developer_instance = main.instance_name(None, None)
+    assert developer_instance.startswith(main.SINGLE_INSTANCE_KEY + "-afp-dev-")
+    assert main.instance_name(None, None) == developer_instance
+    assert main.instance_name(tmp_path, None) != developer_instance
+    monkeypatch.setattr(main, "afp_enabled", lambda: False)
+    assert main.instance_name(None, None) == main.SINGLE_INSTANCE_KEY

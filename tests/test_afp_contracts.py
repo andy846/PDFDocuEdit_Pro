@@ -77,6 +77,41 @@ def test_snapshot_cleanup_refuses_foreign_directory(tmp_path):
     assert snapshot.path.exists()
 
 
+def test_cleanup_failure_retains_owner_marker_for_retry(tmp_path, monkeypatch):
+    source = tmp_path / "source.afp"
+    source.write_bytes(b"synthetic")
+    snapshot = Snapshot.create(source, tmp_path / "sessions")
+    unlink = Path.unlink
+
+    def locked(path, *args, **kwargs):
+        if path == snapshot.path:
+            raise PermissionError("Snapshot still in use")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", locked)
+        with pytest.raises(PermissionError):
+            snapshot.cleanup()
+    assert (snapshot.directory / "owner.json").is_file()
+    snapshot.cleanup()
+    assert not snapshot.directory.exists()
+
+
+@pytest.mark.parametrize(("operation", "payload", "key", "suffix"), [
+    ("report", {"format": "csv"}, "artifact", ".csv"),
+    ("profile", {"profile": {}, "save": True}, "profile_artifact", ".json"),
+])
+def test_export_reply_cannot_claim_other_requests_artifact(operation, payload, key, suffix):
+    from afp.artifacts import check_export_reply
+
+    digest = "a" * 64
+    request = envelope("session", 0, digest, operation, payload)
+    other = {"path": "f" * 32 + suffix, "source_sha256": digest}
+    with pytest.raises(ValueError, match="does not belong"):
+        check_export_reply(request, {key: other})
+    check_export_reply(request, {key: {**other, "path": request["request_id"] + suffix}})
+
+
 def test_local_paths_reject_unc_and_links(tmp_path):
     with pytest.raises(ValueError):
         local_file(Path(r"\\server\share\sample.afp"))

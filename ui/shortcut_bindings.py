@@ -36,7 +36,8 @@ def editing_focused():
 
 class CommandAction(QAction):
     def event(self, event):
-        if event.type() == QEvent.Type.Shortcut and shortcut_blocked_by_editing(self.property("commandId")):
+        if (event.type() == QEvent.Type.Shortcut and not self.property("shortcutWhileEditing")
+                and shortcut_blocked_by_editing(self.property("commandId"))):
             return True
         return super().event(event)
 

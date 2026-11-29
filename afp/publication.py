@@ -14,6 +14,10 @@ def _check():
     pass
 
 
+class ProtectedReportDestination(ValueError):
+    """The destination belongs to an open AFP document, including aliases."""
+
+
 class OutputGuard:
     def __init__(self):
         self._lock = threading.Lock()
@@ -37,7 +41,7 @@ class OutputGuard:
                 if os.path.normcase(str(path)) == os.path.normcase(str(target)) or (
                     path.exists() and target.exists() and path.samefile(target)
                 ):
-                    raise ValueError("Report destination is an open AFP source or resource.")
+                    raise ProtectedReportDestination("Report destination is an open AFP source or resource.")
 
     def publish(self, staged, target, *, overwrite=False, check_cancelled=_check, check_sources=_check,
                 expected_sha256=None, expected_size=None, publish=None):
@@ -84,3 +88,13 @@ class OutputGuard:
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
+
+    def publish_directory(self, staged, target, *, check_cancelled, check_sources):
+        staged, target = no_reparse(staged), no_reparse(target)
+        if os.name != "nt" or staged.parent != target.parent or not staged.is_dir():
+            raise ValueError("The AFP proof needs a local Windows staging folder beside its destination.")
+        with self._lock:
+            self._validate(target)
+            check_cancelled()
+            check_sources()
+            os.rename(staged, target)  # On Windows this cannot replace an existing destination.

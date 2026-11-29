@@ -16,7 +16,7 @@ class Command:
     section: str
     handler: Callable[[], None]
     enabled: Callable[[], bool] | None = field(default=None, compare=False)
-    default_shortcut: str = ""
+    default_shortcut: str | None = None
     scope: str = "window"
     alternate_shortcuts: tuple[str, ...] = ()
 
@@ -53,7 +53,9 @@ def filter_commands(commands: list[Command], query: str) -> list[Command]:
 
 
 def scopes_overlap(left: str, right: str) -> bool:
-    return left == right or {left, right} <= {"window", "canvas"}
+    scopes = {left, right}
+    return (left == right or scopes <= {"window", "canvas"}
+            or ("global" in scopes and scopes <= {"global", "window", "canvas", "afp"}))
 
 
 def shortcut_conflict(left: str, right: str) -> bool:

@@ -1,12 +1,14 @@
 """Main-window integration only; PDF sessions and composition engines stay independent."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 from PyQt6 import sip
 from PyQt6.QtCore import QObject
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import QMenu, QVBoxLayout, QWidget
 
-from core.commands import Command, shortcut_conflict
+from core.commands import Command, command_shortcuts, shortcut_conflict
 
 from .workspace_modes import WorkspaceMode, WorkspaceModes
 
@@ -64,6 +66,8 @@ class WorkspaceModeController(QObject):
         window._commands.append(Command("visual_workflow","Visual Workflow","","PDF production",self.new_workflow,entry.isEnabled))
         from afp.enabled import is_enabled as afp_enabled
         if afp_enabled():
+            self._afp_pdf_workspace_action = QAction("PDF Workspace", window)
+            self._afp_pdf_workspace_action.triggered.connect(lambda: self.request_mode("pdf"))
             afp_entry = window._action("AFP Studio", None, lambda: self.request_mode("afp"), command_id="afp_studio")
             window.addAction(afp_entry)
             window._command_action_map["afp_studio"] = afp_entry
@@ -100,6 +104,8 @@ class WorkspaceModeController(QObject):
         if self.afp_host is None:
             from afp.workspace import AfpWorkspace
             self.afp_host = AfpWorkspace(self.modes)
+            self.afp_host.shortcutSettingsRequested.connect(self.window.show_preferences)
+            self.afp_host.set_animations_enabled(self.modes.animations_enabled)
             self.afp_host.activityChanged.connect(lambda: self.window.command_bar.mode_switcher.set_busy("afp", self.afp_host.is_busy()))
             self.modes.add_mode(WorkspaceMode.AFP, self.afp_host)
         return self.afp_host
@@ -164,8 +170,6 @@ class WorkspaceModeController(QObject):
     def sync_bindings(self):
         pdf = self.modes.mode == WorkspaceMode.PDF
         designer = self.modes.mode == WorkspaceMode.DESIGNER
-        if self.afp_host:
-            self.afp_host.set_active(self.modes.mode == WorkspaceMode.AFP)
         tool = self.window.workspace.current_tool()
         shared_ids = self.GLOBAL | (self.PDF_NAVIGATION if pdf else set())
         global_actions = {action for key, action in self.window._command_action_map.items() if key in shared_ids}
@@ -176,6 +180,9 @@ class WorkspaceModeController(QObject):
         shared_sequences = [sequence.toString() for action in global_actions for sequence in action.shortcuts()]
         shared_sequences.extend(shortcut.key().toString() for shortcut in self.window._command_shortcuts
                                 if shortcut.property("commandId") in shared_ids)
+        if self.afp_host:
+            self.afp_host.set_active(self.modes.mode == WorkspaceMode.AFP, reserved_shortcuts=shared_sequences,
+                                     shortcut_overrides=self.window.settings.get_shortcut_overrides())
         def available(sequence):
             return not any(shortcut_conflict(sequence.toString(), value) for value in shared_sequences)
         current = self.host.current_project if self.host else None
@@ -211,10 +218,7 @@ class WorkspaceModeController(QObject):
                 for action in self.pdf_menus:
                     menus.addAction(action)
         elif mode == WorkspaceMode.AFP:
-            menus.addMenu(self.afp_host.menu)
-            for key in self.GLOBAL:
-                if key in window._command_action_map:
-                    menus.addAction(window._command_action_map[key])
+            self._add_afp_application_menu(menus)
         else:
             menus.addMenu(self.workspace_menu)
             project = self.host.current_project if self.host else None
@@ -231,6 +235,20 @@ class WorkspaceModeController(QObject):
         if palette:
             palette._commands = self.commands()
             palette.refresh()
+
+    def _add_afp_application_menu(self, menus):
+        actions = self.window._command_action_map
+        menus.addMenu(self.afp_host.menu)
+        for group in (
+            (self._afp_pdf_workspace_action, actions.get("document_designer"), actions.get("visual_workflow")),
+            (actions.get("command_palette"), actions.get("shortcuts"), actions.get("preferences")),
+            (actions.get("readme"), actions.get("about")),
+            (actions.get("quit"),),
+        ):
+            available = [action for action in group if action is not None]
+            if available:
+                menus.addSeparator()
+                menus.addActions(available)
 
     def commands(self):
         if self.modes.mode == WorkspaceMode.AFP:
@@ -257,10 +275,24 @@ class WorkspaceModeController(QObject):
                                         alternate_shortcuts=tuple(s.toString() for s in sequences[1:])))
         return commands
 
+    def preferences_commands(self):
+        from afp.enabled import is_enabled as afp_enabled
+
+        commands = list(self.window._commands)
+        if afp_enabled():
+            from afp.commands import preferences_commands
+
+            commands = [replace(command, scope="global") if command.id in self.GLOBAL else command for command in commands]
+            reserved = [sequence for command in commands if command.scope == "global" for sequence in command_shortcuts(command)]
+            commands.extend(preferences_commands(self.window.settings.get_shortcut_overrides(), reserved))
+        return commands
+
     def set_animations_enabled(self, enabled):
         self.modes.set_animations_enabled(enabled)
         if self.host:
             self.host.set_animations_enabled(enabled)
+        if self.afp_host:
+            self.afp_host.set_animations_enabled(enabled)
 
     def prepare_exit(self):
         merge_page = getattr(self.window, "_merge_workspace", None)

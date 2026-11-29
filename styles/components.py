@@ -275,10 +275,10 @@ def global_style() -> str:
             border-top: 1px solid {c['separator']};
             background: transparent;
         }}
-        QTabWidget#documentTabs QTabBar {{
+        QTabWidget#documentTabs > QTabBar {{
             background: transparent;
         }}
-        QTabWidget#documentTabs QTabBar::tab {{
+        QTabWidget#documentTabs > QTabBar::tab {{
             background: {_rgba(c['bg_sidebar'], 235)};
             color: {c['text_secondary']};
             border: 1px solid {c['border']};
@@ -292,21 +292,21 @@ def global_style() -> str:
             min-width: 110px;
             max-width: 220px;
         }}
-        QTabWidget#documentTabs QTabBar::tab:hover:!selected {{
+        QTabWidget#documentTabs > QTabBar::tab:hover:!selected {{
             background: {_rgba(c['primary_soft'], 210)};
             color: {c['primary']};
         }}
-        QTabWidget#documentTabs QTabBar::tab:selected {{
+        QTabWidget#documentTabs > QTabBar::tab:selected {{
             background: {_rgba(c['bg_elevated'], 250)};
             color: {c['text_primary']};
             border-color: {c['border_strong']};
         }}
-        QTabWidget#documentTabs QTabBar::close-button {{
+        QTabWidget#documentTabs > QTabBar::close-button {{
             subcontrol-position: right;
             border-radius: {R.SM}px;
             margin-left: {S.SM}px;
         }}
-        QTabWidget#documentTabs QTabBar::close-button:hover {{
+        QTabWidget#documentTabs > QTabBar::close-button:hover {{
             background: {c['error_soft']};
         }}
         QToolButton#tabCloseButton {{
@@ -323,11 +323,11 @@ def global_style() -> str:
             color: {c['error']};
         }}
 
-        QTabWidget#documentTabs QTabBar::scroller {{
+        QTabWidget#documentTabs > QTabBar::scroller {{
             width: 58px;
         }}
-        QTabWidget#documentTabs QToolButton#ScrollLeftButton,
-        QTabWidget#documentTabs QToolButton#ScrollRightButton,
+        QTabWidget#documentTabs > QTabBar > QToolButton#ScrollLeftButton,
+        QTabWidget#documentTabs > QTabBar > QToolButton#ScrollRightButton,
         QToolButton#documentTabListButton {{
             background: {_rgba(c['bg_elevated'], 245)};
             color: {c['text_secondary']};
@@ -335,15 +335,15 @@ def global_style() -> str:
             border-radius: {R.SM}px;
             padding: 0;
         }}
-        QTabWidget#documentTabs QToolButton#ScrollLeftButton,
-        QTabWidget#documentTabs QToolButton#ScrollRightButton {{
+        QTabWidget#documentTabs > QTabBar > QToolButton#ScrollLeftButton,
+        QTabWidget#documentTabs > QTabBar > QToolButton#ScrollRightButton {{
             min-width: 27px;
             max-width: 27px;
             min-height: 28px;
             max-height: 28px;
         }}
-        QTabWidget#documentTabs QToolButton#ScrollLeftButton:hover,
-        QTabWidget#documentTabs QToolButton#ScrollRightButton:hover,
+        QTabWidget#documentTabs > QTabBar > QToolButton#ScrollLeftButton:hover,
+        QTabWidget#documentTabs > QTabBar > QToolButton#ScrollRightButton:hover,
         QToolButton#documentTabListButton:hover {{
             background: {c['primary_soft']};
             border-color: {c['primary']};
@@ -1033,6 +1033,21 @@ def global_style() -> str:
             border-radius: {R.MD}px;
             gridline-color: {c['border']};
             selection-background-color: {c['bg_active']};
+        }}
+        QGraphicsView#afpPreview {{
+            background: {c['canvas']};
+            border: none;
+        }}
+        QLineEdit#afpSearch,
+        QWidget#afpDocument QLabel,
+        QWidget#afpDocument QPushButton,
+        QWidget#afpDocument QHeaderView::section,
+        QWidget#afpDocument QTabBar::tab {{
+            font-size: {F.MD}px;
+        }}
+        QWidget#afpDocument QTableView {{
+            font-size: {F.MD}px;
+            selection-color: {c['text_primary']};
         }}
         QTableWidget#deepSearchResultsTable,
         QTableWidget#deepSearchErrorTable {{

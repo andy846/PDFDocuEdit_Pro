@@ -12,11 +12,15 @@ TESTS = ROOT / "tests"
 
 SMOKE_TESTS = ("tests/test_commands.py", "tests/test_source_contract.py")
 UI_TESTS = (
+    "tests/test_afp_call_tray_ui.py",
+    "tests/test_afp_batch_report.py",
+    "tests/test_afp_batch_pdf.py",
     "tests/test_afp_supervisor.py",
     "tests/test_afp_workspace.py",
     "tests/test_afp_failure_feedback_ui.py",
     "tests/test_afp_reports_ui.py",
     "tests/test_afp_review_ui.py",
+    "tests/test_afp_sheet_qc_ui.py",
     "tests/test_afp_image_cache_ui.py",
     "tests/test_measurement.py",
     "tests/test_popup_shapes_ui.py",

@@ -1,11 +1,18 @@
-# PDFDocuEdit Pro V3.1.3
+# PDFDocuEdit Pro V3.20.0
 
 > Windows 日常開發／實測固定使用 `D:\Python_Project\PDFdocuEdit_Pro` 及 `.venv-dev`；啟動請用 `scripts\launch_dev.cmd`。[開發位置、環境及回退說明](docs/DEVELOPMENT_WORKSPACE.md)。
 
-**PDF Editing & Print Production Suite** — PDF Workspace 與 Document Designer 共用一個主視窗，支援 PDF 編輯、Mail Merge、PDF 套印及可覆核的生產工作流。文件及客戶資料在本機處理。
+**PDF Editing & Print Production Suite** — PDF Workspace 支援 PDF 編輯，Document Designer 支援 Mail Merge、PDF 套印及可覆核的生產工作流。Windows 版加入獨立 AFP Studio。文件及客戶資料在本機處理。
 
-v3.1.3 今次只提供 Windows x64 Managed 自動更新包，包含帳戶版及舊 Launcher 相容入口。Installer、Portable 及 macOS 不在此輪打包；首次安裝沿用既有完整安裝版。發布／下載狀態以 [GitHub Releases](https://github.com/andy846/PDFDocuEdit_Pro/releases) 為準，Managed 安裝沿用 Check for Updates。
-本輪原生打包及實機結果見 [v3.1.3 驗收紀錄](docs/RELEASE_VALIDATION_3.1.3.md)；未完成項目保持 Pending。Mac 仍未完成 Apple Developer ID／公證，OCR 及 Intel 不在此輪支援範圍。
+## v3.20.0：Windows AFP Studio
+
+- 開啟 Standard／RDW AFP，支援外部 FormDef、頁／群組導覽、頁面文字及 AFP 索引搜尋。
+- 預覽優先使用可核實的內嵌字形，按需要補至 300 DPI。**Preview Findings** 顯示字形替代或渲染問題。
+- 查閱結構、資源、Preflight、CALL TRAY 原始值及 Printer Profile 映射。
+- 批量 Excel 報表按檔案列出頁數、封數及可確認的紙張用量。**PDF only** 輸出 300 DPI 無損 PDF，**PDF + Canon JDF** 須指定 Canon Press Profile 及另作設備驗收。
+- v3.20.0 為本機整合候選。可下載版本以 [GitHub Releases](https://github.com/andy846/PDFDocuEdit_Pro/releases) 為準。[AFP Studio 操作說明](docs/AFP_STUDIO_UAT.md) · [批量轉檔說明](docs/AFP_BATCH_PDF.md)
+
+v3.1.3 提供 Windows x64 Managed 更新包及舊 Launcher 相容入口。詳見 [v3.1.3 驗收紀錄](docs/RELEASE_VALIDATION_3.1.3.md)。
 
 ## v3.1.3：平滑圓角選單及匯出進度修補
 

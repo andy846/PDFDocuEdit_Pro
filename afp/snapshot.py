@@ -4,12 +4,25 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import tempfile
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+
+OWNER = "PDFDocuEdit-AFP-v1"
+SESSION_NAME = re.compile(r"afp-session-[a-z0-9_]{8}")
+TOKEN = re.compile(r"[0-9a-f]{32}")
+SNAPSHOT_FILE = re.compile(
+    r"(?:owner\.json|resources\.json|source\.afp|form-\d{3}\.afp|"
+    r"[0-9a-f]{32}\.(?:png|csv|xlsx|json|pdf|cancel)|"
+    r"(?:\.afp-report-|\.afp-pdf-|\.[0-9a-f]{32}\.json\.)[a-z0-9_]{8}\.part)"
+)
+LEGACY_PROFILE_FILE = re.compile(r"(?:active\.json|\.active\.json\.[a-z0-9_]{8}\.part)")
+ORPHAN_GRACE_SECONDS = 60
 
 
 def no_reparse(path):
@@ -37,6 +50,10 @@ def _signature(path):
     return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns
 
 
+def capture_signatures(paths):
+    return tuple((path, _signature(path)) for path in map(local_file, paths))
+
+
 def _check():
     pass
 
@@ -57,6 +74,98 @@ def _copy(source, target, check_cancelled):
     if before != _signature(source):
         raise ValueError("AFP source changed while preparing its snapshot.")
     return digest.hexdigest(), before
+
+
+def _owner_metadata(directory):
+    marker = no_reparse(directory / "owner.json")
+    if not marker.is_file():
+        raise ValueError("Missing AFP snapshot owner.")
+    with marker.open("rb") as stream:
+        data = stream.read(1025)
+    if len(data) > 1024:
+        raise ValueError("Invalid AFP snapshot owner marker.")
+    return json.loads(data)
+
+
+def _remove_snapshot_tree(directory):
+    def fail(error):
+        raise error
+
+    for folder, directories, files in os.walk(directory, followlinks=False, onerror=fail):
+        for name in (*directories, *files):
+            no_reparse(Path(folder) / name)
+    marker = directory / "owner.json"
+    for item in directory.iterdir():
+        if item == marker:
+            continue
+        item = no_reparse(item)
+        if item.is_dir():
+            shutil.rmtree(item)
+        else:
+            item.unlink()
+    marker.unlink()
+    directory.rmdir()
+
+
+def _owner_exited(pid):
+    if os.name != "nt" or pid == os.getpid():
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    process = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not process:
+        return ctypes.get_last_error() == 87  # The PID does not exist.
+    try:
+        return kernel.WaitForSingleObject(process, 0) == 0
+    finally:
+        kernel.CloseHandle(process)
+
+
+def _known_snapshot_files(directory):
+    for child in directory.iterdir():
+        child = no_reparse(child)
+        if child.name == "profiles" and child.is_dir():
+            if any(not LEGACY_PROFILE_FILE.fullmatch(item.name) or not no_reparse(item).is_file()
+                   for item in child.iterdir()):
+                return False
+        elif not SNAPSHOT_FILE.fullmatch(child.name) or not child.is_file():
+            return False
+    return True
+
+
+def reap_orphans(parent):
+    """Clean abandoned snapshots only after positively verifying an exited owner."""
+    try:
+        parent = no_reparse(parent)
+        entries = list(parent.iterdir())
+    except (ValueError, OSError):
+        return
+    cutoff = time.time() - ORPHAN_GRACE_SECONDS
+    for entry in entries:
+        if not SESSION_NAME.fullmatch(entry.name):
+            continue
+        try:
+            entry = no_reparse(entry)
+            marker = no_reparse(entry / "owner.json")
+            if marker.stat().st_mtime >= cutoff:
+                continue
+            metadata = _owner_metadata(entry)
+            if not isinstance(metadata, dict) or set(metadata) != {"owner", "pid", "session_id", "token"}:
+                continue
+            pid = metadata["pid"]
+            if (metadata["owner"] == OWNER and type(pid) is int and 0 < pid <= 0xFFFFFFFF
+                    and all(isinstance(metadata[key], str) and TOKEN.fullmatch(metadata[key])
+                            for key in ("session_id", "token")) and _owner_exited(pid) and _known_snapshot_files(entry)):
+                _remove_snapshot_tree(entry)
+        except (OSError, ValueError):
+            continue
 
 
 @dataclass(frozen=True)
@@ -83,7 +192,7 @@ class Snapshot:
         directory = Path(tempfile.mkdtemp(prefix="afp-session-", dir=parent))
         session_id, token = uuid.uuid4().hex, uuid.uuid4().hex
         try:
-            metadata = {"owner": "PDFDocuEdit-AFP-v1", "pid": os.getpid(),
+            metadata = {"owner": OWNER, "pid": os.getpid(),
                         "session_id": session_id, "token": token}
             (directory / "owner.json").write_text(json.dumps(metadata), encoding="utf-8")
             target = directory / "source.afp"
@@ -103,21 +212,17 @@ class Snapshot:
             raise
 
     def check_originals(self):
-        for path, signature in self.original_signatures:
-            if _signature(local_file(path)) != signature:
-                raise ValueError("An AFP source or FormDef changed; reopen before exporting.")
+        if capture_signatures(path for path, _ in self.original_signatures) != self.original_signatures:
+            raise ValueError("An AFP source or FormDef changed; reopen before exporting.")
 
     def cleanup(self):
         if not self.directory.exists():
             return
         directory = no_reparse(self.directory)
-        metadata = json.loads((directory / "owner.json").read_text(encoding="utf-8"))
-        if metadata != {"owner": "PDFDocuEdit-AFP-v1", "pid": os.getpid(),
+        metadata = _owner_metadata(directory)
+        if metadata != {"owner": OWNER, "pid": os.getpid(),
                         "session_id": self.session_id, "token": self.token}:
             raise ValueError("Refusing to clean an unowned AFP session.")
         if self.path.parent != directory or directory.name[:12] != "afp-session-":
             raise ValueError("Invalid AFP cleanup scope.")
-        for folder, directories, files in os.walk(directory, followlinks=False):
-            for name in (*directories, *files):
-                no_reparse(Path(folder) / name)
-        shutil.rmtree(directory)
+        _remove_snapshot_tree(directory)

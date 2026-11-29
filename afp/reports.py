@@ -5,7 +5,8 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, QRunnable, pyqtSignal
 
-from .artifacts import MAX_ARTIFACT, _path
+from .artifacts import MAX_ARTIFACT, _path, discard_export_artifact
+from .publication import ProtectedReportDestination
 from .snapshot import no_reparse
 
 
@@ -42,9 +43,9 @@ class Export(QRunnable):
 
     def run(self):
         error = ""
+        snapshot, reference = self.pane.session.snapshot, self.reference
         try:
             self.check()
-            snapshot, reference = self.pane.session.snapshot, self.reference
             if (reference.get("source_sha256") != snapshot.sha256 or type(reference.get("bytes")) is not int
                     or not 0 <= reference["bytes"] <= MAX_ARTIFACT or
                     not isinstance(reference.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", reference["sha256"])):
@@ -54,6 +55,10 @@ class Export(QRunnable):
             self.guard.publish(staged, self.target, overwrite=self.overwrite,
                 check_cancelled=self.check, check_sources=snapshot.check_originals,
                 expected_sha256=reference["sha256"], expected_size=reference["bytes"], publish=self.publish)
+        except ProtectedReportDestination:
+            error = "Cannot replace an open AFP source or resource. Choose a different filename."
         except Exception as failure:
             error = "Export cancelled." if isinstance(failure, InterruptedError) else type(failure).__name__ + ": report was not published."
+        finally:
+            discard_export_artifact(snapshot.directory, reference, snapshot.sha256)
         self.signals.done.emit(self, error)

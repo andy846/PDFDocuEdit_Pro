@@ -298,6 +298,8 @@ def test_shared_close_button_tracks_project_after_tab_reorder(window, monkeypatc
     button = host.close_buttons[first]
     assert isinstance(button, TabCloseButton)
     assert button.objectName() == "tabCloseButton"
+    # The native Windows system theme may already be dark.
+    window._apply_theme("light")
     icon_key = button.icon().cacheKey()
     window._apply_theme("dark")
     assert button.icon().cacheKey() != icon_key
@@ -371,6 +373,42 @@ def test_narrow_window_theme_and_main_controls(window, app, theme):
             assert window.command_bar._open.isHidden()
         else:
             assert not window.command_bar._open.isHidden()
+
+
+def test_afp_switcher_keeps_existing_pdf_toolbar_controls(window, app, monkeypatch):
+    from PyQt6.QtGui import QAction
+
+    from ui.command_bar import CommandBar
+
+    button_names = ("_open", "_save", "_search", "_redo", "_save_as", "_print",
+                    "_theme", "_diagnostics", "_work")
+    controls = {}
+    baseline_widths = {}
+    for afp_enabled in (False, True):
+        monkeypatch.setattr("afp.enabled.is_enabled", lambda enabled=afp_enabled: enabled)
+        bar = CommandBar()
+        bar.set_designer_action(QAction("Document Designer", bar))
+        bar.set_integrated_chrome(True)
+        bar.show()
+        try:
+            assert (WorkspaceMode.AFP in bar.mode_switcher.buttons) == afp_enabled
+            for width in (640, 840, 879, 1200, 1440, 1600, 1740, 1900):
+                bar.resize(width, bar.height())
+                app.processEvents()
+                visible = {name for name in button_names if getattr(bar, name).isVisible()}
+                if not afp_enabled:
+                    controls[width] = visible
+                    baseline_widths[width] = bar.width()
+                else:
+                    assert controls[width] <= visible, (width, controls[width] - visible)
+                    if width >= 840:
+                        assert bar.width() <= baseline_widths[width], (width, bar.width())
+                    assert bar.rect().contains(bar.mode_switcher.geometry())
+                    assert bar._more.menu() is bar._pdf_more_menu
+        finally:
+            bar.close()
+            bar.deleteLater()
+            app.processEvents()
 
 
 @pytest.mark.parametrize("kind", ["template", "overlay"])

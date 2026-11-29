@@ -19,7 +19,7 @@ from .base import SortableTableWidget, ToolDialog
 
 
 class ShortcutsDialog(ToolDialog):
-    def __init__(self, commands: list[Command], parent=None):
+    def __init__(self, commands: list[Command], parent=None, *, allow_customization=False):
         super().__init__("Keyboard Shortcuts", "shortcuts", parent)
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
         screen = self.screen() or QApplication.primaryScreen()
@@ -63,6 +63,9 @@ class ShortcutsDialog(ToolDialog):
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self._root.addWidget(self.table, 1)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        if allow_customization:
+            buttons.addButton("Customize…", QDialogButtonBox.ButtonRole.AcceptRole)
+            buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         self._root.addWidget(buttons)
         self._refresh("")

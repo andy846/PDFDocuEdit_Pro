@@ -48,6 +48,7 @@ from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import QApplication, QSplashScreen
 
+from afp.enabled import is_enabled as afp_enabled
 from core.resources import APP_NAME, APP_SLUG, APP_VERSION, resource_path
 from core.settings import SettingsManager
 from core.viewer import PDFViewer
@@ -83,6 +84,17 @@ class PDFDocuEditApplication(QApplication):
 
 
 SINGLE_INSTANCE_KEY = f"{APP_SLUG}-v1-1-single-instance"
+PROJECT_EXTENSIONS = {".pdcx", ".pdflow"}
+
+
+def instance_name(root: Path | None, private_project: str | None) -> str:
+    name = SINGLE_INSTANCE_KEY + ("-private-" + private_project if private_project else "")
+    if root is not None:
+        return name + "-" + hashlib.sha256(str(root).encode()).hexdigest()[:16]
+    if not getattr(sys, "frozen", False) and afp_enabled():
+        checkout = os.path.normcase(str(Path(__file__).resolve().parent))
+        return name + "-afp-dev-" + hashlib.sha256(checkout.encode()).hexdigest()[:16]
+    return name
 
 
 def local_server_endpoint(name):
@@ -326,30 +338,41 @@ def create_application(argv: list[str] | None = None) -> PDFDocuEditApplication:
 
 def pdf_arguments(argv: list[str]) -> list[Path]:
     """Candidate paths only; validation belongs to the background opener."""
+    extensions = {".pdf", ".ps", ".eps"} | PROJECT_EXTENSIONS
+    if afp_enabled():
+        extensions.add(".afp")
     return [
         Path(os.path.abspath(os.path.expanduser(argument)))
         for argument in argv
-        if Path(argument).suffix.casefold() in {".pdf", ".ps", ".eps", ".pdcx", ".pdflow"}
+        if Path(argument).suffix.casefold() in extensions
     ]
 
 
 def route_open_files(viewer, paths):
-    """Shell projects use the existing Designer host; PDFs retain their queue."""
+    """Dispatch shell-open documents through their workspace's normal opener."""
     manager = getattr(viewer, "document_windows", None)
     pdf_viewer = manager.active_window() if manager else viewer
+    controller = getattr(viewer, "_mode_controller", None)
+    special_extensions = PROJECT_EXTENSIONS | {".afp"}
     if sys.platform != "darwin" and not any(
-            Path(path).suffix.casefold() in {".pdcx", ".pdflow"} for path in paths):
+            Path(path).suffix.casefold() in special_extensions for path in paths):
         pdf_viewer.queue_open_files(paths)
         return
     for path in paths:
-        if Path(path).suffix.casefold() in {".pdcx", ".pdflow"}:
-            controller = getattr(viewer, "_mode_controller", None)
+        extension = Path(path).suffix.casefold()
+        if extension in PROJECT_EXTENSIONS:
             if controller and not controller.exit_approved:
                 if manager:
                     manager.focus(viewer)
                 host = controller.ensure_host(create_default=False)
                 if host.open_project(path):
                     controller.request_mode("designer")
+        elif extension == ".afp":
+            if afp_enabled() and controller and not controller.exit_approved:
+                if manager:
+                    manager.focus(viewer)
+                if controller.ensure_afp_host().open_path(path):
+                    controller.request_mode("afp")
         else:
             pdf_viewer.queue_open_files([path])
 
@@ -418,8 +441,7 @@ def _run_application(root: Path | None) -> int:
     # A file association starts the executable again. Forward those paths to
     # the existing process before creating a splash or a second main window.
     paths = pdf_arguments(sys.argv[1:])
-    instance_key = SINGLE_INSTANCE_KEY + ("-private-" + auth_config.project_ref if auth_config else "")
-    server_name = instance_key if root is None else instance_key + "-" + hashlib.sha256(str(root).encode()).hexdigest()[:16]
+    server_name = instance_name(root, auth_config.project_ref if auth_config else None)
     if SingleInstanceRouter.forward_to_primary(paths, server_name):
         return 0
     instance_router = SingleInstanceRouter(server_name, parent=app)

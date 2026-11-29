@@ -51,8 +51,11 @@ timer.timeout.connect(tick)
 timer.start(10)
 app.exec()
 ''', encoding='utf-8')
+    environment = {**os.environ, 'PYTHONPATH': str(ROOT)}
+    # The runner enables faulthandler on its console process. pythonw has no stderr.
+    environment.pop('PYTHONFAULTHANDLER', None)
     subprocess.run([str(ROOT / '.venv-dev/Scripts/pythonw.exe'), str(script), str(tmp_path)],
-                   cwd=ROOT, env={**os.environ, 'PYTHONPATH': str(ROOT)}, timeout=20, check=True)
+                   cwd=ROOT, env=environment, timeout=20, check=True)
     data = json.loads(result.read_text())
     assert data['state'] == 'ready', data
     assert data['preview'] and data['media'], data

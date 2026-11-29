@@ -1,15 +1,20 @@
 """AFP is a third lazy workspace, with its own actions and read-only sessions."""
+import hashlib
 import os
+import subprocess
 
 import pytest
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QKeySequence
+from PyQt6.QtCore import QPointF, Qt
+from PyQt6.QtGui import QContextMenuEvent, QKeySequence
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QFileDialog
+from PyQt6.QtWidgets import QApplication, QFileDialog, QTabBar
 
+from afp.search_ui import SearchPanel
+from afp.workspace import table
 from tests.composition import test_workspace_modes as shared
 from tests.test_afp_supervisor import wait_for
-from tests.test_afp_worker import PYTHON, synthetic
+from tests.test_afp_worker import ENGINE, PYTHON, mixed_media_source, synthetic
+from ui.bottom_bar import BottomBar
 from ui.workspace_modes import WorkspaceMode
 
 app = shared.app
@@ -43,6 +48,475 @@ def test_afp_lazy_mode_and_command_isolation(window, monkeypatch):
     assert paths == ["AFP"]
     controller.request_mode("pdf")
     assert window.save_action.shortcut() == QKeySequence("Ctrl+S")
+
+
+def test_afp_application_menu_groups_commands_without_duplicate_workspace_entry(window):
+    from PyQt6.QtGui import QAction
+
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    expected = [
+        "AFP Tools", None,
+        "PDF Workspace", "Document Designer…", "Visual Workflow…", None,
+        "Command Palette…", "Keyboard Shortcuts", None,
+        "README", "About PDFDocuEdit Pro", None,
+        "Quit",
+    ]
+
+    def menu_items():
+        menu = window.command_bar._main_menu_button.menu()
+        return menu.actions()
+
+    def labels():
+        return [None if action.isSeparator() else action.text() for action in menu_items()]
+
+    assert labels() == expected
+    assert menu_items()[0].menu() is controller.afp_host.menu
+    by_name = {action.text(): action for action in menu_items() if not action.isSeparator()}
+    assert by_name["Command Palette…"].shortcut() == QKeySequence("Ctrl+K")
+    assert by_name["Keyboard Shortcuts"].shortcut() == QKeySequence("Ctrl+/")
+    by_name["PDF Workspace"].trigger()
+    assert controller.modes.mode == WorkspaceMode.PDF
+    controller.request_mode("afp")
+    assert labels() == expected
+    window.command_bar.add_settings_action(QAction("Test setting", window))
+    assert labels() == expected[:-1] + ["Settings", None, "Quit"]
+    controller.sync_mode(WorkspaceMode.AFP)
+    assert labels() == expected[:-1] + ["Settings", None, "Quit"]
+
+
+def test_afp_shortcuts_respect_configured_global_bindings(window):
+    controller = window._mode_controller
+    window.settings.set_shortcut_overrides({"preferences": "Ctrl+G"})
+    window._build_command_registry()
+    window._apply_command_shortcuts()
+    controller.request_mode("afp")
+    host = controller.afp_host
+    preferences = next(shortcut for shortcut in window._command_shortcuts if shortcut.property("commandId") == "preferences")
+    assert preferences.isEnabled() and preferences.key() == QKeySequence("Ctrl+G")
+    bindings = {command.id: command.shortcut for command in controller.commands()}
+    assert bindings["afp.goto"] == ""
+    assert bindings["afp.first"] == "Home"
+    assert bindings["afp.last"] == "End"
+    assert bindings["afp.page_media"] == "Ctrl+Shift+M"
+    assert bindings["afp.preview_findings"] == "Ctrl+Shift+I"
+    assert bindings["afp.check"] == "F5"
+    controller.request_mode("designer")
+    assert all(action.shortcut().isEmpty() for action in host.actions.values())
+
+
+def test_afp_tools_menu_opens_filtered_shortcut_preferences(window, monkeypatch):
+    from core import viewer
+
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+
+    def configure(dialog):
+        assert dialog.shortcut_filter.text() == "AFP Studio"
+        assert dialog._selected_shortcut_id().startswith("afp.")
+        for row in range(dialog.shortcut_table.rowCount()):
+            item = dialog.shortcut_table.item(row, 0)
+            if item.data(Qt.ItemDataRole.UserRole) == "afp.batch_pdf":
+                dialog.shortcut_table.selectRow(row)
+                break
+        QTest.keyClick(dialog.shortcut_editor, Qt.Key.Key_B,
+                       Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+        dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(viewer.PreferencesDialog, "exec", configure)
+    action = next(action for action in host.tools_menu.actions() if action.text() == "Customize shortcuts…")
+    action.trigger()
+    assert window.settings.get_shortcut_overrides()["afp.batch_pdf"] == "Ctrl+Alt+B"
+    assert host.actions["batch_pdf"].shortcut() == QKeySequence("Ctrl+Alt+B")
+
+
+def test_afp_shortcuts_can_be_configured_before_opening_the_workspace(window):
+    from core.settings import SettingsManager
+    from ui.diagnostics_dialog import PreferencesDialog
+
+    controller = window._mode_controller
+    commands = window._preferences_commands()
+    assert controller.afp_host is None
+    dialog = PreferencesDialog(window.settings, commands=commands)
+    for row in range(dialog.shortcut_table.rowCount()):
+        if dialog.shortcut_table.item(row, 0).data(Qt.ItemDataRole.UserRole) == "afp.batch_report":
+            dialog.shortcut_table.selectRow(row)
+            break
+    dialog.shortcut_editor.setKeySequence(QKeySequence("Ctrl+K, Ctrl+B"))
+    assert not dialog._assign_shortcut() and "Command Palette" in dialog.shortcut_status.text()
+    dialog.shortcut_editor.setKeySequence(QKeySequence("Ctrl+S"))
+    assert dialog._assign_shortcut()  # PDF Save uses this key in a different workspace.
+    dialog.accept()
+    assert SettingsManager(window.settings.path).get_shortcut_overrides() == {"afp.batch_report": "Ctrl+S"}
+
+    controller.request_mode("afp")
+    host = controller.afp_host
+    assert host.actions["batch_report"].shortcut() == QKeySequence("Ctrl+S")
+    command = next(command for command in controller.commands() if command.id == "afp.batch_report")
+    assert command.shortcut == "Ctrl+S"
+    window.activateWindow()
+    host.setFocus()
+    QApplication.processEvents()
+    QTest.keyClick(host, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+    assert host.batch_dialog.isVisible()
+    host.batch_dialog.close()
+    controller.request_mode("pdf")
+    assert host.actions["batch_report"].shortcut().isEmpty()
+    assert window.save_action.shortcut() == QKeySequence("Ctrl+S")
+    dialog.deleteLater()
+
+
+def test_afp_clear_and_restore_keep_unassigned_defaults_and_saved_settings(window):
+    from ui.diagnostics_dialog import PreferencesDialog
+
+    overrides = {"afp.batch_pdf": "Ctrl+Alt+B", "afp.find": ""}
+    window.settings.set_shortcut_overrides(overrides)
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+    assert host.actions["find"].shortcut().isEmpty()
+    assert host.actions["batch_pdf"].shortcut() == QKeySequence("Ctrl+Alt+B")
+    dialog = PreferencesDialog(window.settings, commands=window._preferences_commands())
+    for row in range(dialog.shortcut_table.rowCount()):
+        if dialog.shortcut_table.item(row, 0).data(Qt.ItemDataRole.UserRole) == "afp.batch_pdf":
+            dialog.shortcut_table.selectRow(row)
+            assert dialog.shortcut_table.item(row, 3).text() == "Unassigned"
+            break
+    dialog._restore_shortcut()
+    dialog.accept()
+    assert window.settings.get_shortcut_overrides() == {"afp.find": ""}
+    window._build_command_registry()
+    window._apply_command_shortcuts()
+    assert host.actions["batch_pdf"].shortcut().isEmpty()
+    assert host.actions["find"].shortcut().isEmpty()
+    dialog.deleteLater()
+
+
+def test_afp_preferences_do_not_clear_a_default_reserved_by_a_global_shortcut(window):
+    from ui.diagnostics_dialog import PreferencesDialog
+
+    window.settings.set_shortcut_overrides({"preferences": "Ctrl+G"})
+    window._build_command_registry()
+    window._apply_command_shortcuts()
+    dialog = PreferencesDialog(window.settings, commands=window._preferences_commands())
+    assert dialog._shortcut_values["afp.goto"] == ""
+    dialog.accept()
+    assert "afp.goto" not in window.settings.get_shortcut_overrides()
+    window.settings.set_shortcut_overrides({})
+    window._build_command_registry()
+    window._apply_command_shortcuts()
+    window._mode_controller.request_mode("afp")
+    assert window._mode_controller.afp_host.actions["goto"].shortcut() == QKeySequence("Ctrl+G")
+    dialog.deleteLater()
+
+
+def test_navigation_reveals_source_path_and_keeps_group_selection(app):
+    from PyQt6.QtWidgets import QWidget
+
+    from afp.navigation_ui import Navigation
+
+    nav = Navigation(QWidget())
+    requests = []
+    nav.requested.connect(requests.append)
+    nav.mode.setCurrentIndex(1)
+    nav.follow(2)
+    meta = {"complete": True, "limited": False}
+    nav.receive({**meta, "page": 2, "path": [0, 90], "windows": [
+        {"parent": None, "cursor": 0}, {"parent": 0, "cursor": 0},
+    ]}, requests[-1])
+    for parent, row in (
+        (None, {"offset": 0, "kind": "document", "label": None, "document_id": 1,
+                "last_page": 2, "page": 1, "has_children": True}),
+        (0, {"offset": 90, "kind": "page", "label": None, "document_id": 1,
+             "last_page": 2, "page": 2, "has_children": False}),
+    ):
+        nav.receive({**meta, "page": None, "parent": parent, "cursor": 0,
+                     "items": [row], "next_cursor": None}, requests[-1])
+    assert nav.tree.currentItem().text(0) == "Page 2"
+    assert nav.tree.topLevelItem(0).isExpanded()
+    nav.deleteLater()
+
+
+@pytest.mark.skipif(not PYTHON.exists(), reason="Independent AFP development runtime not provisioned")
+def test_native_sheet_navigation_and_qc_crop(window, tmp_path, monkeypatch):
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+    monkeypatch.setattr(host, "confirm_exit", lambda: True)
+    source = tmp_path / "paired.afp"
+    build = """
+import sys
+from pathlib import Path
+from afpstudio.testing import synthetic as sf
+fields = [sf.bdt(), sf.bfm(), sf.bmm("WHITE"), sf.mdd(210, 297),
+          sf.structured_field(0xD3ACAF, b"\\0" * 6), sf.mcc([(1,1,1), (1,1,2)]),
+          sf.mmc(1, 2, source_selector=3), sf.mmc(2, 2, source_selector=3),
+          sf.emm("WHITE"), sf.efm(), sf.imm("WHITE"), sf.bng("SET"),
+          (sf.bpg() + sf.pgd(210, 297) + sf.epg()) * 3, sf.eng("SET"), sf.edt()]
+Path(sys.argv[1]).write_bytes(b"".join(fields))
+"""
+    subprocess.run([str(PYTHON), "-c", build, str(source)], cwd=ENGINE,
+                   env={**os.environ, "PYTHONPATH": str(ENGINE / "backend")}, check=True, timeout=20)
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    pane = host.open_path(source)
+    mime_data = []
+    coordinate_data = []
+    clipboard = type("Clipboard", (), {
+        "setMimeData": lambda self, data: mime_data.append(data),
+        "setText": lambda self, text: coordinate_data.append(text),
+    })()
+    monkeypatch.setattr(QApplication, "clipboard", lambda: clipboard)
+    try:
+        wait_for(lambda: pane.preview.has_image and "0x03" in pane.page_context.text())
+        pane.navigation.mode.setCurrentIndex(1)
+        pane.sheet.mode.setCurrentIndex(1)
+        wait_for(lambda: pane.sheet.companion.has_image)
+        assert pane.sheet.companion_page == 2
+        assert "Back · Source page 2" in pane.sheet.companion_label.text()
+        view = pane.sheet.companion
+        pane.capture_view = view
+        pane.begin_capture()
+        rect = view.sceneRect()
+        def point(x, y):
+            return view.mapFromScene(QPointF(rect.width() * x, rect.height() * y))
+
+        QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=point(.25, .25))
+        QTest.mouseMove(view.viewport(), point(.55, .55))
+        QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=point(.55, .55))
+        assert pane.capture.ready()
+        pane.copy_coordinates.click()
+        assert len(coordinate_data) == 1 and "Source page 2" in coordinate_data[0]
+        assert "X 52" in coordinate_data[0] and "mm" in coordinate_data[0]
+        pane.copy_image.click()
+        wait_for(lambda: len(mime_data) == 1)
+        assert bytes(mime_data[0].data("image/png")).startswith(b"\x89PNG")
+        assert abs(mime_data[0].imageData().width() - 744) < 25
+        pane.sheet.companion_column.hide()
+        assert not view.has_image
+        host.image_cache.clear_session(pane.session.snapshot.session_id)
+        pane.sheet.companion_column.show()
+        wait_for(lambda: view.has_image)
+        pane.show_page(2)
+        wait_for(lambda: "Back · No source page" in pane.sheet.companion_label.text())
+        wait_for(lambda: pane.navigation.tree.currentItem() is not None
+                 and pane.navigation.tree.currentItem().text(0) == "Page 3")
+        assert pane.capture.view is None
+        assert len(mime_data) == 1
+        assert hashlib.sha256(source.read_bytes()).hexdigest() == digest
+    finally:
+        host.close_tab(host.tabs.indexOf(pane))
+        wait_for(lambda: not host.supervisor.sessions)
+
+
+def test_afp_index_applies_exact_filters_independently(app):
+    panel = SearchPanel(table, "cp500")
+    requests = []
+    panel.requested.connect(lambda op, payload: requests.append((op, payload)))
+    panel.set_mode("index")
+    panel.tag_name.setText("Account")
+    panel.tag_value.setText("0012")
+    panel.apply_tags.click()
+    operation, request = requests[-1]
+    assert operation == "search_index"
+    assert (request["query"], request["tag_name"], request["tag_value"]) == ("", "Account", "0012")
+    panel.set_mode("text")
+    panel.start("words")
+    assert "tag_name" not in requests[-1][1]
+    panel.deleteLater()
+
+
+def test_afp_text_search_keeps_hits_while_continuing_past_a_scan_budget(app):
+    panel = SearchPanel(table, "cp500")
+    requests = []
+    panel.requested.connect(lambda operation, payload: requests.append((operation, payload)))
+    panel.start("sample")
+    assert panel.receive("search", {
+        "search_sequence": requests[-1][1]["sequence"], "items": [{"page": 5, "text": "sample"}], "next_cursor": 10,
+        "first_page": 1, "through_page": 11, "scanned_pages": 11, "total_pages": 20,
+        "work_limited": True, "complete": False,
+    })
+    assert panel.loading and requests[-1][1]["cursor"] == 10 and requests[-1][1]["limit"] == 199
+    assert panel.receive("search", {
+        "search_sequence": requests[-1][1]["sequence"], "items": [{"page": 20, "text": "sample"}], "next_cursor": None,
+        "first_page": 12, "through_page": 20, "scanned_pages": 9, "total_pages": 20, "complete": True,
+    })
+    assert [item["page"] for item in panel.model.rows] == [5, 20]
+    assert "1–20 / 20" in panel.status.text()
+    assert not panel.cursor_history
+    panel.close()
+
+
+def test_afp_text_result_navigation_returns_to_the_previous_result_window(app):
+    panel = SearchPanel(table, "cp500")
+    requests = []
+    panel.requested.connect(lambda _, payload: requests.append(payload))
+    panel.start("sample")
+
+    def receive(page, cursor):
+        panel.receive("search", {
+            "search_sequence": requests[-1]["sequence"], "items": [{"page": page, "text": "sample"}],
+            "first_page": page, "through_page": page, "total_pages": 20,
+            "scanned_pages": 1, "next_cursor": cursor, "complete": cursor is None,
+        })
+
+    receive(1, 25)
+    panel.next.click()
+    assert requests[-1]["cursor"] == 25
+    receive(20, None)
+    assert [row["page"] for row in panel.model.rows] == [20]
+    panel.previous.click()
+    assert requests[-1]["cursor"] == 0
+    receive(1, 25)
+    assert [row["page"] for row in panel.model.rows] == [1]
+    assert not panel.cursor_history
+    assert (panel.previous.text(), panel.next.text()) == ("Previous results", "Next results")
+    panel.close()
+
+
+def test_afp_search_discards_superseded_results_and_errors(app):
+    panel = SearchPanel(table, "cp500")
+    requests = []
+    panel.requested.connect(lambda operation, data: requests.append((operation, data)))
+    panel.set_mode("index")
+    panel.start("000173")
+    previous = requests[-1][1]["sequence"]
+    panel.start("000294")
+    current = requests[-1][1]["sequence"]
+    panel.progress(previous, 0.5, "Old search in progress")
+    assert "Old search" not in panel.status.text()
+    panel.progress(current, 0.5, "Current search in progress")
+    assert "Current search" in panel.status.text()
+    assert not panel.failed("search_index", "An older search was cancelled.", previous)
+    assert not panel.receive("search_index", {"search_sequence": previous})
+    assert panel.loading and not panel.model.rows
+    assert panel.receive("search_index", {"search_sequence": current, "items": [
+        {"kind": "tag", "label": "ACCOUNT", "value": "000294", "first_page": 2, "last_page": 3},
+    ], "total": 1, "complete": True, "next_cursor": None})
+    assert not panel.loading and panel.model.rows[0]["span"] == "2–3"
+    panel.start("pending")
+    pending = requests[-1][1]["sequence"]
+    panel.set_mode("text")
+    assert panel.query == "pending"
+    assert not panel.receive("search_index", {"search_sequence": pending})
+    assert not panel.loading and not panel.model.rows
+    panel.deleteLater()
+
+
+@pytest.mark.skipif(not PYTHON.exists(), reason="Independent AFP development runtime not provisioned")
+def test_afp_index_search_finds_a_tag_and_navigates_its_group(window, tmp_path, monkeypatch):
+    def field(identifier, payload=b""):
+        return b"\x5a" + (8 + len(payload)).to_bytes(2, "big") + bytes.fromhex(identifier) + b"\0\0\0" + payload
+
+    def triplet(identifier, payload):
+        return bytes((2 + len(payload), identifier)) + payload
+
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+    monkeypatch.setattr(host, "confirm_exit", lambda: True)
+    assert host.search_source.currentData() == "text"
+    source = tmp_path / "index.afp"
+    name = "LETTERS ".encode("cp500")
+    tag = triplet(2, b"\x0b\x00" + "ACCOUNT".encode("cp500")) + triplet(0x36, b"\0\0" + "000173".encode("cp500"))
+    page_name = "PAGE0001".encode("cp500")
+    page = synthetic().replace(b"PAGE0001", page_name)
+    page_end = field("d3a9af", page_name)
+    text_field = field("d3ee9b", b"\x2b\xd3" + triplet(0xda, "Ref 000173".encode("cp500")))
+    page_with_text = page[:-len(page_end)] + text_field + page_end
+    source.write_bytes(field("d3a8a8") + field("d3a8ad", name) + field("d3a090", tag)
+                       + page + page_with_text + field("d3a9ad", name) + field("d3a9a8"))
+    pane = host.open_path(source)
+    wait_for(lambda: pane.preview.has_image)
+    host.search_source.setCurrentIndex(host.search_source.findData("index"))
+    window.activateWindow()
+    window.raise_()
+    QTest.qWaitForWindowActive(window)
+    pane.preview.setFocus()
+    QTest.keyClick(pane.preview, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+    assert host.search.hasFocus() and host.search_source.currentData() == "index"
+    QTest.keyClick(host.search, Qt.Key.Key_Return)
+    panel = pane.search_panel
+    wait_for(lambda: bool(panel.model.rows))
+    assert panel.model.rows[0]["group"] == "LETTERS"
+
+    host.search.setText("000173")
+    host.search.returnPressed.emit()
+    pane._interrupt_review("Preflight unavailable")
+    assert panel.loading
+    wait_for(lambda: any(row.get("value") == "000173" for row in panel.model.rows))
+    row = panel.model.rows[0]
+    assert (row["label"], row["first_page"], row["last_page"]) == ("ACCOUNT", 1, 2)
+    panel.view.setCurrentIndex(panel.model.index(0, 0))
+    panel.last.click()
+    assert pane.page_index0 == 1
+    panel.view.setFocus()
+    QTest.keyClick(panel.view, Qt.Key.Key_Return)
+    assert pane.page_index0 == 0
+
+    panel.details.click()
+    expected_hex = "000173".encode("cp500").hex().upper()
+    wait_for(lambda: expected_hex in panel.detail_dialog.details.toPlainText())
+    panel.detail_dialog.reject()
+    other_source = tmp_path / "other.afp"
+    other_source.write_bytes(synthetic())
+    other = host.open_path(other_source)
+    assert host.search_source.currentData() == "text" and not host.search.text()
+    host.tabs.setCurrentWidget(pane)
+    assert host.search_source.currentData() == "index" and host.search.text() == "000173"
+    host.search_source.setCurrentIndex(host.search_source.findData("text"))
+    assert host.search.text() == "000173"
+    host.search.returnPressed.emit()
+    wait_for(lambda: any(row.get("page") == 2 for row in panel.model.rows))
+    assert panel.model.rows[0]["group"] == "LETTERS"
+    for item in (other, pane):
+        host.close_tab(host.tabs.indexOf(item))
+    wait_for(lambda: not host.supervisor.sessions)
+
+
+@pytest.mark.skipif(not PYTHON.exists(), reason="Independent AFP development runtime not provisioned")
+def test_afp_shortcuts_navigate_and_keep_text_editing_local(window, tmp_path):
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+    source = tmp_path / "shortcuts.afp"
+    source.write_bytes(synthetic() * 3)
+    pane = host.open_path(source)
+    wait_for(lambda: pane.preview.has_image)
+    window.activateWindow()
+    window.raise_()
+    QTest.qWaitForWindowActive(window)
+    pane.preview.setFocus()
+    QApplication.processEvents()
+    QTest.keyClick(pane.preview, Qt.Key.Key_End)
+    assert pane.page_index0 == 2
+    QTest.keyClick(pane.preview, Qt.Key.Key_Home)
+    assert pane.page_index0 == 0
+
+    QTest.keyClick(pane.preview, Qt.Key.Key_G, Qt.KeyboardModifier.ControlModifier)
+    page_box = host.bottom_bar._page
+    assert page_box.hasFocus() and page_box.selectedText() == "1"
+    QTest.keyClick(page_box, Qt.Key.Key_End)
+    assert pane.page_index0 == 0 and page_box.cursorPosition() == 1
+    QTest.keyClick(page_box, Qt.Key.Key_Home)
+    assert page_box.cursorPosition() == 0
+    page_box.setText("2")
+    QTest.keyClick(page_box, Qt.Key.Key_Return)
+    wait_for(lambda: pane.preview.has_image and pane.page_index0 == 1)
+
+    pane.preview.setFocus()
+    modifiers = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+    QTest.keyClick(pane.preview, Qt.Key.Key_M, modifiers)
+    assert pane.inspector.currentWidget() is pane.media
+    QTest.keyClick(pane.preview, Qt.Key.Key_I, modifiers)
+    assert pane.inspector.currentWidget() is pane.preview_findings
+    wait_for(lambda: host.actions["check"].isEnabled())
+    QTest.keyClick(pane.preview, Qt.Key.Key_F5)
+    assert pane.rechecking
+    wait_for(lambda: pane.check_status.text().startswith("Recheck complete"))
+    host.close_tab(host.tabs.indexOf(pane))
+    wait_for(lambda: not host.supervisor.sessions)
 
 
 @pytest.mark.skipif(not PYTHON.exists(), reason="Independent AFP development runtime not provisioned")
@@ -89,6 +563,47 @@ def test_truly_implicit_layout_explains_unavailable_media_and_preview(window, tm
     assert not host.search.isEnabled()
 
 
+@pytest.mark.skipif(not PYTHON.exists(), reason="Independent AFP development runtime not provisioned")
+def test_afp_canvas_menu_and_background_preview_refinement(window, tmp_path):
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+    source = tmp_path / "preview-menu.afp"
+    source.write_bytes(synthetic() * 2)
+    pane = host.open_path(source)
+    wait_for(lambda: pane.preview.has_image)
+    assert "96 DPI" in pane.fidelity.text()
+    pane.preview.set_zoom(2.8)
+    wait_for(lambda: "300 DPI" in pane.fidelity.text())
+    assert pane.preview.zoom_percent == 280
+    viewport = pane.preview.viewport()
+    position = viewport.rect().center()
+    QApplication.sendEvent(viewport, QContextMenuEvent(QContextMenuEvent.Reason.Mouse, position, viewport.mapToGlobal(position)))
+    assert host.preview_menu.isVisible()
+    host.preview_menu.hide()
+    QTest.keyClick(pane.preview, Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
+    assert host.preview_menu.isVisible()
+    assert host.actions["page_media"] in host.preview_menu.actions()
+    host.preview_menu.hide()
+    assert host.actions["last"].isEnabled()
+    assert not host.actions["first"].isEnabled()
+    host.actions["last"].trigger()
+    wait_for(lambda: pane.preview.has_image and pane.page_index0 == 1)
+    pane._received("error", {"operation": "render", "code": "engine_error", "message": "Could not refine page",
+                             "preview_request": {"sequence": pane._preview_sequence, "dpi": 300}})
+    assert pane.operation_errors.get("render")
+    host.actions["first"].trigger()
+    assert pane.preview.last_key[-1] == 300
+    assert "render" not in pane.operation_errors
+    host.actions["page_media"].trigger()
+    assert pane.inspector.currentWidget() is pane.media
+    assert not pane.inspector.isHidden()
+    host.actions["preview_findings"].trigger()
+    assert pane.inspector.currentWidget() is pane.preview_findings
+    host.close_tab(host.tabs.indexOf(pane))
+    wait_for(lambda: not host.supervisor.sessions)
+
+
 def test_designer_bindings_are_disabled_in_afp(window):
     controller = window._mode_controller
     controller.request_mode("designer")
@@ -102,3 +617,172 @@ def test_designer_bindings_are_disabled_in_afp(window):
     assert project.undo.index() == before
     controller.request_mode("designer")
     assert project.actions["undo"].shortcut() == QKeySequence("Ctrl+Z")
+
+
+@pytest.mark.skipif(not PYTHON.exists(), reason="Independent AFP development runtime not provisioned")
+def test_afp_viewer_chrome_keeps_preview_and_controls_reachable(window, tmp_path):
+    controller = window._mode_controller
+    controller.set_animations_enabled(False)
+    window.resize(960, 640)
+    controller.request_mode("afp")
+    host = controller.afp_host
+    source = tmp_path / "two-pages.afp"
+    source.write_bytes(synthetic() * 2)
+    pane = host.open_path(source)
+    wait_for(lambda: pane.preview.has_image and pane.session.state == "ready")
+
+    assert isinstance(host.bottom_bar, BottomBar)
+    assert host.tabs.objectName() == window.workspace._tabs.objectName()
+    assert host.bottom_bar.y() >= host.tabs.geometry().bottom()
+    assert not pane.inspector.isVisible() and not pane.results.isVisible()
+    assert pane.pages.currentIndex().row() == 0
+    assert host.open_button.isVisible()
+    assert {host.actions[key] for key in ("check", "profiles", "csv", "xlsx")} <= set(host.tools_menu.actions())
+    tab_button = host.tabs.tabBar().tabButton(0, QTabBar.ButtonPosition.RightSide)
+    assert tab_button.objectName() == "tabCloseButton"
+    window._apply_theme("dark")
+    dark_close_icon = tab_button.icon().cacheKey()
+    window._apply_theme("light")
+    assert tab_button.icon().cacheKey() != dark_close_icon
+
+    host.actions["inspector"].trigger()
+    QApplication.processEvents()
+    assert pane.inspector.isVisible() and pane.preview.width() > pane.inspector.width()
+    navigation = host.bottom_bar._page
+    navigation.setText("2")
+    QTest.keyClick(navigation, Qt.Key.Key_Return)
+    wait_for(lambda: pane.preview.has_image and pane.session.state == "ready")
+    assert pane.pages.currentIndex().row() == 1
+    assert host.bottom_bar.page_box_text() == "2"
+    host.bottom_bar.actualSizeClicked.emit()
+    assert pane.preview.transform().m11() == pytest.approx(1)
+    QTest.mouseClick(host.bottom_bar._zoom_in, Qt.MouseButton.LeftButton)
+    assert pane.preview.transform().m11() == pytest.approx(1.25)
+    host.bottom_bar.fitWidthClicked.emit()
+    assert pane.preview.sceneRect().width() * pane.preview.transform().m11() <= pane.preview.viewport().width()
+
+    host.actions["check"].trigger()
+    assert pane.results.isVisible() and pane.results.tabText(pane.results.currentIndex()) == "Preflight"
+    QApplication.processEvents()
+    assert pane.results.height() >= 140 and pane.preview.height() > pane.results.height()
+    wait_for(lambda: pane.session.state == "ready")
+    host.search.setText("AFP")
+    host.search.returnPressed.emit()
+    wait_for(lambda: pane.results.currentWidget() is pane.search_panel and pane.session.state == "ready")
+    QTest.mouseClick(tab_button, Qt.MouseButton.LeftButton)
+    wait_for(lambda: host.tabs.count() == 0)
+
+
+@pytest.mark.skipif(not PYTHON.exists(), reason="Independent AFP development runtime not provisioned")
+def test_media_filters_follow_pages_and_recheck_uses_active_profile(window, tmp_path):
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+    source = tmp_path / "mixed.afp"
+    profile = mixed_media_source(source)
+    original = source.read_bytes()
+    pane = host.open_path(source)
+
+    def idle():
+        return pane.session.state == "ready" and not pane.pending
+
+    wait_for(lambda: idle() and pane.media_model.rowCount() == 100)
+    host.apply_profile(profile)
+    wait_for(lambda: idle() and pane.profile_name == "Test printer")
+    assert "Test printer" in pane.check_context.text()
+    assert pane.session.snapshot.sha256[:12] in pane.check_context.text()
+
+    pane.set_panel_visible("inspector", True)
+    pane.inspector.setCurrentWidget(pane.media)
+    assert pane.media_model.rows[0]["call_tray"] == "3 (0x03)"
+    assert pane.media_model.rows[0]["tray"] == "Tray 1"
+    pane.media.tray_details.click()
+    details = pane.media._tray_dialog
+    wait_for(lambda: "3 (0x03)" in details.definitions.toPlainText())
+    assert "MMC @" in details.definitions.toPlainText()
+    assert "Explicit IMM @" in details.evidence.toPlainText()
+    details.reject()
+    pane.media.selector.setText("0x03")
+    pane.media.selector.returnPressed.emit()
+    wait_for(lambda: idle() and not pane.media.loading and pane.media.matched == 110)
+    pane.media.selector.clear()
+    pane.media.stock.setText("blue")
+    pane.media.tray.setText("2")
+    pane.media.sides.setCurrentIndex(pane.media.sides.findData("duplex"))
+    pane.media.stock.returnPressed.emit()
+    wait_for(lambda: idle() and not pane.media.loading and pane.media.matched == 120)
+    assert pane.media_model.rows[0]["page_number"] == 111
+    assert "outside filter" in pane.media_status.text().lower()
+
+    pane.media.view.clicked.emit(pane.media_model.index(3, 0))
+    wait_for(lambda: idle() and pane.preview.has_image and pane.page_index0 == 113)
+    assert pane.media.view.currentIndex().row() == 3
+    pane.show_page(226)
+    wait_for(lambda: idle() and pane.media.offset == 100 and not pane.media.loading)
+    assert pane.media_model.rows[pane.media.view.currentIndex().row()]["page_number"] == 227
+
+    host.check()
+    assert pane.rechecking
+    wait_for(lambda: idle() and pane.check_status.text().startswith("Recheck complete"))
+    assert pane.profile_name == "Test printer" and pane.media.matched == 120
+    assert source.read_bytes() == original
+
+    host.check()
+    host.cancel()
+    pane._received("recheck", {})
+    assert not pane.rechecking and "cancelled" in pane.check_status.text().lower()
+    wait_for(idle)
+
+    pane.media.stock.clear()
+    pane.media.tray.clear()
+    pane.media.sides.setCurrentIndex(0)
+    pane.media.unresolved.setChecked(True)
+    pane.media.stock.returnPressed.emit()
+    wait_for(lambda: idle() and not pane.media.loading and pane.media.matched == 1)
+    assert pane.media_model.rows[0]["page_number"] == 231
+
+    source.write_bytes(original + b"external change")
+    host.check()
+    assert pane.source_changed and not pane.rechecking
+    assert "Reopen" in pane.check_status.text()
+    assert "Previous snapshot" in pane.media.notice.text()
+
+
+@pytest.mark.skipif(not PYTHON.exists(), reason="Independent AFP development runtime not provisioned")
+def test_open_same_afp_reuses_tab_until_options_or_source_change(window, tmp_path):
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+    source = tmp_path / "reuse.afp"
+    source.write_bytes(synthetic())
+    first = host.open_path(source)
+    try:
+        assert host.open_path(source, {"input_format": "standard", "codepage": "cp500", "form_defs": []}) is first
+        second = host.open_path(source, {"codepage": "cp037"})
+        assert second is not first
+        wait_for(lambda: first.session.state == second.session.state == "ready")
+        source.write_bytes(synthetic() * 2)
+        assert host.open_path(source) not in (first, second)
+        assert host.tabs.count() == 3
+    finally:
+        host.shutdown()
+        wait_for(lambda: not host.supervisor.sessions)
+
+
+def test_open_during_preparation_checks_source_signatures(window, tmp_path, monkeypatch):
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+    source = tmp_path / "changing.afp"
+    source.write_bytes(synthetic())
+    monkeypatch.setattr(host.supervisor, "_prepare", lambda session: None)
+    first = host.open_path(source)
+    try:
+        assert first.session.snapshot is None
+        assert host.open_path(source) is first
+        source.write_bytes(synthetic() * 2)
+        assert host.open_path(source) is not first
+        assert host.tabs.count() == 2
+    finally:
+        host.shutdown()
+        wait_for(lambda: not host.supervisor.sessions)
