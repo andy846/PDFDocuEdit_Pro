@@ -14,15 +14,15 @@ workspace. It has its own document tabs, shortcuts, search and background jobs.
 - The shared menu fix fits all choices in compact dropdowns. The workspace
   switcher preserves the PDF toolbar controls at existing window widths.
 
-Both Windows update routes deliver the same application files. Existing Managed
-Launcher installations can use **Check for Updates**. For a first installation,
-use the Windows managed installer.
+This release provides update packs for existing Windows Managed Launcher
+installations. Open **Check for Updates** to upgrade. Both Windows update routes
+deliver the same application files.
 
 Canon JDF qualification remains specific to the press, controller, media and
 print proof.
 
-## macOS Apple Silicon
+## Platform availability
 
-This version includes PDF Workspace, Document Designer and the updated in-app
-README. AFP Studio is available on Windows x64. The managed macOS download is
-an Apple Silicon preview.
+This release has no Windows installer, portable edition or macOS package.
+Earlier macOS installations can continue to run. Their update check may report
+an unavailable macOS package because it checks the latest release.

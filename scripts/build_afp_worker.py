@@ -127,8 +127,7 @@ def verify_admission(worker: Path, stage: Path, project: str) -> None:
         raise ValueError("The frozen AFP worker did not reject the isolated unauthenticated request.")
 
 
-def provision_python(stage: Path, packages: tuple[str, ...], *, uv: Path) -> Path:
-    env = stage / "build-env"
+def provision_python(env: Path, packages: tuple[str, ...], *, uv: Path) -> Path:
     subprocess.run([str(uv), "venv", "--python", sys.executable, str(env)], check=True)
     python = env / "Scripts/python.exe"
     subprocess.run(
@@ -168,7 +167,7 @@ def build(engine: Path, commit: str, output: Path, *, python: Path | None = None
             uv = uv or ROOT / ".venv-tools/bin/uv.exe"
             if not uv.is_file():
                 raise ValueError("Provide the checked uv executable or a provisioned AFP build Python.")
-            python = provision_python(stage, pins, uv=uv)
+            python = provision_python(stage / "build-env", pins, uv=uv)
         python = python.resolve(strict=True)
         check_dependencies(python, pins)
         project = private_config(stage)

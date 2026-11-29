@@ -85,8 +85,8 @@ Mac 原生候選使用 GitHub `macos-15` Apple Silicon runner，原生工具快�
 帳戶項目、測試證據及附件 hash。CI 不接收正式更新私鑰或真實帳戶憑證。
 不要為了發布關閉測試、隱藏失敗或只保留部分回歸。
 
-Windows 來源含 `build_assets/afp_engine.json` 時，候選同時打包獨立 AFP Worker。
-CI 必須能取得鎖定的完整 AFP engine commit，並用 `scripts.build_afp_worker` 建立獨立環境及執行未登入進程測試。
+Windows 來源含 `build_assets/afp_engine.json` 時，CI 先從鎖定的 AFP engine commit 建立獨立環境供完整回歸使用，
+再用同一依賴環境打包 AFP Worker，並執行未登入進程測試。
 本機重建時可用同一工具從已有 AFP 倉庫提取指定 commit，再將輸出的 `afp-runtime` 目錄傳給
 `scripts.build_release_candidate --afp-runtime <目錄>`。上架前須完成 AFP 授權、相應原始碼及隨附聲明核對，見 [AFP 整合計劃](AFP_INTEGRATION_MASTER_PLAN.md)。
 
