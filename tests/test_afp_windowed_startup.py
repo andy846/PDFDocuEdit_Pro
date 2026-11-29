@@ -2,6 +2,8 @@
 import json
 import os
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -54,7 +56,9 @@ app.exec()
     environment = {**os.environ, 'PYTHONPATH': str(ROOT)}
     # The runner enables faulthandler on its console process. pythonw has no stderr.
     environment.pop('PYTHONFAULTHANDLER', None)
-    subprocess.run([str(ROOT / '.venv-dev/Scripts/pythonw.exe'), str(script), str(tmp_path)],
+    pythonw = Path(sys.executable).with_name('pythonw.exe')
+    assert pythonw.is_file(), f'Windowed interpreter is missing: {pythonw}'
+    subprocess.run([str(pythonw), str(script), str(tmp_path)],
                    cwd=ROOT, env=environment, timeout=20, check=True)
     data = json.loads(result.read_text())
     assert data['state'] == 'ready', data
