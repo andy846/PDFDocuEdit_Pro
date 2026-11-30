@@ -25,6 +25,12 @@ is a separate Windows workspace for AFP inspection and conversion. Documents
 and customer data are processed locally. The current production distribution
 supports Windows x64, with an account-enabled Apple Silicon Mac testing build (not Apple notarized).
 
+## New in v3.20.1: AFP network files and wheel zoom
+
+* Open AFP files from mapped Windows network drives or SMB shares. AFP Studio
+  prepares a local snapshot in the background.
+* Hold **Ctrl** and use the mouse wheel over the AFP preview to zoom.
+
 ## New in v3.20.0: AFP Studio on Windows
 
 * Open an AFP in **AFP Studio**. Select Standard or RDW input and add any
