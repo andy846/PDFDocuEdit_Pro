@@ -44,7 +44,7 @@ from .contracts import SEARCH_OPERATIONS
 from .media_ui import MediaPanel
 from .models import Pages, Rows
 from .navigation_ui import Navigation
-from .renderer import ImageCache
+from .renderer import ZOOM_STEP, ImageCache
 from .renderer_quality import PREVIEW_DPI, preview_dpi
 from .reports import Export
 from .search_ui import SearchPanel
@@ -1016,8 +1016,8 @@ class AfpWorkspace(QWidget):
             "fit_width": lambda: self.current.zoom_previews("fit_width"),
             "fit": lambda: self.current.zoom_previews("fit_page"),
             "actual_size": lambda: self.current.zoom_previews("set_zoom", 1.0),
-            "zoom_out": lambda: self.current.zoom_previews("zoom", 1 / 1.25),
-            "zoom_in": lambda: self.current.zoom_previews("zoom", 1.25),
+            "zoom_out": lambda: self.current.zoom_previews("zoom", 1 / ZOOM_STEP),
+            "zoom_in": lambda: self.current.zoom_previews("zoom", ZOOM_STEP),
             "page_media": lambda: self.current.show_inspector(self.current.media),
             "preview_findings": lambda: self.current.show_preview_findings(),
             "capture": lambda: self.current.begin_capture(),

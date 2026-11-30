@@ -1,6 +1,6 @@
 """Inactive AFP previews share one bounded decoded cache."""
-from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, Qt
-from PyQt6.QtGui import QImage
+from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QPoint, QPointF, Qt
+from PyQt6.QtGui import QImage, QWheelEvent
 from PyQt6.QtTest import QTest
 
 from afp.renderer import ImageCache, Preview
@@ -93,3 +93,46 @@ def test_refining_page_keeps_zoom_geometry_and_scroll_position(qt_application):
     assert preview.restore(("source", 0, 96))
     assert preview.sceneRect().width() == 960
     preview.close()
+
+
+def test_control_wheel_zooms_around_pointer_and_plain_wheel_scrolls(qt_application):
+    preview = Preview()
+    preview.resize(320, 300)
+    preview.show()
+    qt_application.processEvents()
+    try:
+        preview.display(png(960), 960, 960)
+        preview.set_zoom(1.0)
+        preview.horizontalScrollBar().setValue(280)
+        preview.verticalScrollBar().setValue(320)
+        qt_application.processEvents()
+        point = QPoint(115, 140)
+        zooms, refinements = [], []
+        preview.zoomChanged.connect(zooms.append)
+        preview.qualityChanged.connect(lambda: refinements.append(preview.zoom_percent))
+
+        def wheel(delta, modifiers=Qt.KeyboardModifier.ControlModifier, *, horizontal=False):
+            angles = QPoint(delta, 0) if horizontal else QPoint(0, delta)
+            event = QWheelEvent(QPointF(point), QPointF(preview.viewport().mapToGlobal(point)),
+                                QPoint(), angles, Qt.MouseButton.NoButton, modifiers,
+                                Qt.ScrollPhase.NoScrollPhase, False)
+            qt_application.sendEvent(preview.viewport(), event)
+
+        anchor = preview.mapToScene(point)
+        wheel(120)
+        assert preview.zoom_percent == 125
+        assert refinements[-1] == 125
+        assert (preview.mapFromScene(anchor) - point).manhattanLength() <= 2
+        wheel(-120)
+        assert preview.zoom_percent == 100
+        assert refinements[-1] == 100
+        assert (preview.mapFromScene(anchor) - point).manhattanLength() <= 2
+        wheel(120, horizontal=True)
+        assert zooms == [125, 100]
+
+        previous = preview.verticalScrollBar().value()
+        wheel(-120, Qt.KeyboardModifier.NoModifier)
+        assert preview.verticalScrollBar().value() > previous
+        assert preview.zoom_percent == 100
+    finally:
+        preview.close()

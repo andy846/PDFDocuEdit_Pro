@@ -9,6 +9,8 @@ from PyQt6.QtWidgets import QGraphicsScene, QGraphicsView
 from .region import region_fraction, region_rect
 from .renderer_quality import PREVIEW_DPI
 
+ZOOM_STEP = 1.25
+
 
 class ImageCache:
     def __init__(self, limit=64 * 1024**2):
@@ -236,6 +238,22 @@ class Preview(QGraphicsView):
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+    def wheelEvent(self, event):
+        if self.has_image and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            delta = event.angleDelta().y() or event.pixelDelta().y()
+            if delta:
+                point = event.position().toPoint()
+                anchor = self.mapToScene(point)
+                self.zoom(ZOOM_STEP if delta > 0 else 1 / ZOOM_STEP)
+                shift = self.mapFromScene(anchor) - point
+                horizontal = self.horizontalScrollBar()
+                vertical = self.verticalScrollBar()
+                horizontal.setValue(horizontal.value() + shift.x())
+                vertical.setValue(vertical.value() + shift.y())
+                event.accept()
+                return
+        super().wheelEvent(event)
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape and (self._region_active or self.region is not None):
