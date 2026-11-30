@@ -2,7 +2,7 @@
 
 import hashlib
 
-import fitz
+import pymupdf as fitz
 
 from core.pdf_operations.analysis import check_cancel
 

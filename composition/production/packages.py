@@ -13,7 +13,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from composition.template.model import CompositionError
 from composition.template.serializer import file_hash

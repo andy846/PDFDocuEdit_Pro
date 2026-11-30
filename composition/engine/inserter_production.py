@@ -4,7 +4,7 @@ from __future__ import annotations
 import csv
 import json
 
-import fitz
+import pymupdf as fitz
 
 from composition.data.sequences import sequence_record
 from composition.overlay.qc import check_mark

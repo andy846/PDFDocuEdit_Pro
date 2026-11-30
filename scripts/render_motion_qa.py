@@ -6,7 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 from PyQt6.QtCore import QEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication

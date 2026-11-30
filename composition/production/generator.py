@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from composition.data.sequences import CompositionRecords, open_records, sequence_record
 from composition.engine.assets import qpdf_executable

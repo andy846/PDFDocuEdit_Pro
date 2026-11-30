@@ -80,6 +80,12 @@ class PdfOperationControls:
             self.mode.addItem(label, value)
         if operation == "repair":
             form.addRow("Mode", self.mode)
+        self.native_repair = QCheckBox("Use MuPDF native repair")
+        self.native_repair.setToolTip("Run MuPDF structural repair on a working copy. Output still passes the existing validation.")
+        if operation == "repair":
+            form.addRow(self.native_repair)
+        else:
+            self.native_repair.hide()
         self.pages = WideComboBox()
         self.pages.addItems(["All pages", "Current page", "Page range"])
         self.range = QLineEdit()
@@ -158,6 +164,7 @@ class PdfOperationControls:
         self.reports_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(self.last_result.get("report_dir", ""))))
         close.clicked.connect(self.reject)
         self.mode.currentIndexChanged.connect(self.options_changed)
+        self.native_repair.toggled.connect(self.options_changed)
         self.pages.currentIndexChanged.connect(self.options_changed)
         self.range.textChanged.connect(self.options_changed)
         self.dpi.valueChanged.connect(self.options_changed)
@@ -186,6 +193,7 @@ class PdfOperationControls:
 
     def load_options(self, options):
         self.mode.setCurrentIndex(self.mode.findData(options.mode))
+        self.native_repair.setChecked(options.native_repair)
         if options.pages is not None:
             self.pages.setCurrentIndex(2)
             self.range.setText(",".join(str(page + 1) for page in options.pages))
@@ -222,7 +230,9 @@ class PdfOperationControls:
                              remove_metadata=normalise and self.metadata.isChecked(), normalise_boxes=normalise and self.boxes.isChecked(),
                              preflight=self.preflight.isChecked(), allow_preflight_errors=self.allow_errors.isChecked(),
                              acknowledge_signatures=self.signature.isChecked(), acknowledge_raster=self.raster_ack.isChecked(),
-                             acknowledge_recovery=self.recovery_ack.isChecked())
+                             acknowledge_recovery=self.recovery_ack.isChecked(),
+                             native_repair=self.operation == "repair" and self.mode.currentData() == "safe"
+                             and self.native_repair.isChecked())
         options.validate(self.page_count or None)
         return options
 
@@ -230,6 +240,8 @@ class PdfOperationControls:
         self.plan = None
         self.analyses = []
         active = self.operation == "flatten" or self.mode.currentData() == "normalise"
+        self.native_repair.setVisible(self.operation == "repair" and self.mode.currentData() == "safe")
+        self.native_repair.setEnabled(self.worker is None)
         for control in (self.annotations, self.forms, self.raster, self.javascript, self.attachments, self.metadata, self.boxes):
             control.setEnabled(active and self.worker is None)
         maximum = self.operation == "repair" and self.mode.currentData() == "maximum"
@@ -312,6 +324,7 @@ class PdfOperationControls:
         self.analyse_button.hide()
         self.generate_button.hide()
         self.mode.setEnabled(False)
+        self.native_repair.setEnabled(False)
         self.pages.setEnabled(False)
         self.batch_button.setEnabled(False)
         for control in (self.annotations, self.forms, self.raster, self.javascript, self.attachments,
@@ -437,6 +450,7 @@ class PdfOperationControls:
         self.cancel_button.hide()
         self.analyse_button.setEnabled(True)
         self.mode.setEnabled(True)
+        self.native_repair.setEnabled(True)
         maximum = self.operation == "repair" and self.mode.currentData() == "maximum"
         self.pages.setEnabled(not maximum)
         self.batch_button.setEnabled(True)

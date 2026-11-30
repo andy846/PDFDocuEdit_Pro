@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 
-import fitz
+import pymupdf as fitz
 
 from core.pdf_operations.analysis import check_cancel, file_hash, open_pdf
 

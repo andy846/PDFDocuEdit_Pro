@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import time
 
-import fitz
+import pymupdf as fitz
 from PyQt6.QtCore import QTimer
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication

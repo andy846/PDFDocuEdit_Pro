@@ -9,7 +9,7 @@ from math import hypot
 from threading import Event
 from time import perf_counter
 
-import fitz
+import pymupdf as fitz
 from PyQt6.QtCore import (
     QEvent,
     QObject,

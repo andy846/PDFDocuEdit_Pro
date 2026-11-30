@@ -7,7 +7,7 @@ import sys
 from contextlib import ExitStack
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 
 def _windows_pipe_stream(number, mode):

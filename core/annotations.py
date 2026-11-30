@@ -10,7 +10,7 @@ from functools import lru_cache
 from math import hypot, isfinite
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from core.diagnostics import log_failure
 from core.measurement import (
@@ -882,10 +882,8 @@ def add_stamp(
     annot = page.add_stamp_annot(
         rect, stamp=STAMP_IDS.get(stamp_kind, STAMP_IDS["Draft"])
     )
-    if rotation:
-        annot.set_rotation(rotation)
     annot.update()
-    if angle:
+    if rotation or angle:
         from .stamp_geometry import update_stamp_geometry
         update_stamp_geometry(page, annot, annot.rect, angle)
 

@@ -5,7 +5,7 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from composition.template.model import MM_TO_PT, CompositionError
 

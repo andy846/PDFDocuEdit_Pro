@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from threading import Event
 
-import fitz
+import pymupdf as fitz
 from PyQt6.QtCore import QObject, QRunnable, pyqtSignal
 
 from core.diagnostics import log_failure, log_lifecycle

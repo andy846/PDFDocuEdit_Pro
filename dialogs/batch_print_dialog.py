@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QPageSize
 from PyQt6.QtPrintSupport import QPrintDialog, QPrinterInfo

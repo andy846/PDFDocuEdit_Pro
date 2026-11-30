@@ -78,7 +78,7 @@ def test_splash_asset_casing_matches_runtime_and_packaging() -> None:
     )
 
 
-def test_release_metadata_is_v3_20_1() -> None:
+def test_release_metadata_is_v3_21_0() -> None:
     from dialogs.readme_dialog import README_CONTENT
     from updates.protocol import version
 
@@ -86,15 +86,17 @@ def test_release_metadata_is_v3_20_1() -> None:
     assert "New in v3.20.0: AFP Studio on Windows" in README_CONTENT
     assert all(term in README_CONTENT for term in ("CALL TRAY", "Batch AFP Report", "PDF + Canon JDF"))
     assert "New in v3.20.1: AFP network files and wheel zoom" in README_CONTENT
-    assert APP_VERSION == "3.20.1"
-    assert version(APP_VERSION) > version("3.20.0")
+    assert "New in v3.21.0 — PyMuPDF 2.2" in README_CONTENT
+    assert all(label in README_CONTENT for label in ("Fuzzy text matching", "Use MuPDF native repair"))
+    assert APP_VERSION == "3.21.0"
+    assert version(APP_VERSION) > version("3.20.1")
     assert "Copyright © 2026 Andy Leung" in COPYRIGHT_NOTICE
-    assert 'version = "3.20.1"' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert '#define MyAppVersion "3.20.1"' in (
+    assert 'version = "3.21.0"' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert '#define MyAppVersion "3.21.0"' in (
         ROOT / "installer/PDFDocuEditPro.iss"
     ).read_text(encoding="utf-8")
-    assert 'VERSION = "3.20.1"' in (ROOT / "scripts/build.py").read_text(encoding="utf-8")
-    assert "filevers=(3, 20, 1, 0)" in (
+    assert 'VERSION = "3.21.0"' in (ROOT / "scripts/build.py").read_text(encoding="utf-8")
+    assert "filevers=(3, 21, 0, 0)" in (
         ROOT / "installer/PDFDocuEditPro.version.txt"
     ).read_text(encoding="utf-8")
 

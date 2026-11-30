@@ -16,7 +16,7 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--compositio
     from composition.worker import main as worker_main
     raise SystemExit(worker_main(sys.argv[2:]))
 
-import fitz
+import pymupdf as fitz
 from PIL import Image
 from PyQt6.QtCore import QSettings, QTimer
 from PyQt6.QtGui import QFont, QFontDatabase

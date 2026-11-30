@@ -8,7 +8,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
-import fitz
+import pymupdf as fitz
 
 from core.cancellation import TaskCancelled
 

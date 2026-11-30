@@ -1,4 +1,6 @@
 """Observable proportions and arbitrary-angle image/stamp editing."""
+from pathlib import Path
+
 import fitz
 import numpy as np
 import pytest
@@ -125,18 +127,17 @@ def test_native_stamp_fractional_angle_is_editable_without_drift(page_rotation):
 
 @pytest.mark.parametrize("page_rotation", [0, 90, 180, 270])
 def test_native_stamp_angle_matches_independent_native_reference_after_save(page_rotation):
-    with fitz.open() as doc, fitz.open() as reference:
+    with fitz.open() as doc:
         page = doc.new_page(width=595 if page_rotation % 180 == 0 else 842,
                             height=842 if page_rotation % 180 == 0 else 595)
         page.set_rotation(page_rotation)
         apply_annotation(doc, AnnotationOp(kind="stamp", page=0,
             rects=(fitz.Rect(100, 100, 290, 150) * page.derotation_matrix,),
             visual_rotation=page_rotation, rotation=30))
-        ref = reference.new_page(width=595, height=842)
-        stamp = ref.add_stamp_annot(fitz.Rect(100, 100, 290, 150), stamp=fitz.STAMP_Draft)
-        stamp.set_rotation(30)
-        stamp.update()
-        expected = np.frombuffer(ref.get_pixmap().samples, np.uint8).astype(float)
+        # Independent native Draft appearance rendered and saved with the
+        # 1.26.6 production baseline at identity scale on a 595 x 842 page.
+        golden = Path(__file__).with_name("render_fixtures") / "native-draft-stamp-30.png"
+        expected = np.frombuffer(fitz.Pixmap(str(golden)).samples, np.uint8).astype(float)
         with fitz.open(stream=doc.tobytes(garbage=4), filetype="pdf") as reopened:
             actual = np.frombuffer(reopened[0].get_pixmap().samples, np.uint8).astype(float)
             assert np.abs(actual - expected).mean() < .15

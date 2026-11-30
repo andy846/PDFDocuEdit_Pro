@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
-import fitz
+import pymupdf as fitz
 
 
 class FormError(ValueError):
@@ -52,6 +52,27 @@ class FormField:
         return bool(self.flags & 2)
 
 
+def _calculation_action(doc, widget):
+    if widget.script_calc:
+        return widget.script_calc
+    pdf = fitz._as_pdf_document(doc)
+    seen = {widget.xref}
+    parent_kind, parent_value = doc.xref_get_key(widget.xref, "Parent")
+    while parent_kind == "xref" and len(seen) <= 64:
+        parent_xref = int(parent_value.split()[0])
+        if parent_xref in seen or not 0 < parent_xref < doc.xref_length():
+            break
+        seen.add(parent_xref)
+        owner = fitz.mupdf.pdf_load_object(pdf, parent_xref)
+        action = fitz.mupdf.pdf_dict_getl(
+            owner, fitz.mupdf.pdf_new_name("AA"), fitz.mupdf.pdf_new_name("C")
+        )
+        if not action.pdf_is_null():
+            return fitz.JM_get_script(action) or ""
+        parent_kind, parent_value = doc.xref_get_key(parent_xref, "Parent")
+    return ""
+
+
 def enumerate_fields(doc) -> list[FormField]:
     if doc.xref_get_key(doc.pdf_catalog(), "AcroForm/XFA")[0] != "null":
         raise FormError("XFA forms are not supported. Open an AcroForm PDF instead.")
@@ -66,7 +87,7 @@ def enumerate_fields(doc) -> list[FormField]:
                     name, widget.field_type, widget.field_type_string,
                     widget.field_value, widget.field_flags,
                     choices=tuple(widget.choice_values or ()),
-                    calculation=widget.script_calc or "",
+                    calculation=_calculation_action(doc, widget),
                     scripts=tuple(key for key in ("script", "script_stroke", "script_format",
                         "script_change", "script_blur", "script_focus") if getattr(widget, key, None)),
                     max_length=widget.text_maxlen or 0, signed=bool(widget.is_signed))

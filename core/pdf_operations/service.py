@@ -5,13 +5,14 @@ import csv
 import json
 import math
 import os
+import shutil
 import tempfile
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 from PIL import Image, ImageChops
 
 from composition.production.model import new_job_id
@@ -167,14 +168,29 @@ def _execute(plan, output_dir, *, password="", output_password="", output_permis
         if recovered_source:
             reference_source = str(working / "recovered-source.pdf")
             recover_source(plan.source, reference_source, is_cancelled=is_cancelled)
-        with _owned_document(open_pdf(reference_source, password)) as doc:
+        working_source = reference_source
+        if options.native_repair:
+            working_source = str(working / "native-source.pdf")
+            shutil.copyfile(reference_source, working_source)
+        with _owned_document(open_pdf(working_source, password)) as doc:
             if doc.page_count != plan.page_count:
                 raise PdfOperationError("Source page count differs from the approved analysis.")
-            doc.save(unlocked, garbage=0, deflate=False, clean=False, encryption=fitz.PDF_ENCRYPT_NONE)
+            if options.native_repair:
+                if not hasattr(doc, "repair"):
+                    raise PdfOperationError("MuPDF native repair requires a newer PyMuPDF version.")
+                if progress:
+                    progress(0, 0, "Repairing PDF structure with MuPDF")
+                check_cancel(is_cancelled)
+                doc.repair()
+                check_cancel(is_cancelled)
+                changes.append({"action": "structural_rewrite", "backend": "MuPDF", "scope": "document"})
+            snapshot_options = {"raise_on_repair": True} if options.native_repair else {}
+            doc.save(unlocked, garbage=0, deflate=False, clean=False, encryption=fitz.PDF_ENCRYPT_NONE,
+                     **snapshot_options)
             permissions = doc.permissions if output_permissions is None else output_permissions
             before = _preflight(unlocked, is_cancelled, progress) if options.preflight else None
             selected = options.pages if options.pages is not None else tuple(range(doc.page_count))
-            if options.operation == "repair" and not raster:
+            if options.operation == "repair" and not raster and not options.native_repair:
                 diagnostics = structure_check(unlocked, is_cancelled=is_cancelled)
                 if diagnostics["status"] == "Not checked":
                     raise PdfOperationError(diagnostics["message"])
@@ -227,6 +243,8 @@ def _execute(plan, output_dir, *, password="", output_password="", output_permis
                         changes.append({"action": "metadata_encoding_normalised", "scope": "Info dictionary"})
                 garbage = 4 if options.operation == "repair" and options.mode == "normalise" else 1
                 save = {"garbage": garbage, "deflate": True, "clean": False}
+                if options.native_repair:
+                    save["raise_on_repair"] = True
                 if options.operation == "repair":
                     changes.append({"action": "garbage_collection", "level": garbage,
                                     "scope": "document", "removed_object_count": None})
@@ -243,6 +261,8 @@ def _execute(plan, output_dir, *, password="", output_password="", output_permis
             "status": "Not checked", "message": "Encrypted output validated by authenticated MuPDF; qpdf needs a private password channel."}
         if syntax["status"] == "Error":
             raise PdfOperationError("Output failed structural validation: " + syntax.get("message", ""))
+        if options.native_repair and not output_password and syntax["status"] == "Not checked":
+            raise PdfOperationError("Output structural check is unavailable: " + syntax.get("message", ""))
         if syntax["status"] == "Warning":
             warnings.append("Output structural check has warnings: " + syntax.get("message", ""))
         _visual_qc(reference_source, published_pdf, password, set(selected) if transform else set(),

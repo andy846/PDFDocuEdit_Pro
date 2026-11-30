@@ -30,8 +30,8 @@ def test_auto_keeps_primary_pixels_and_only_changes_missing_glyphs():
     raw = render_preview(template, {"Name": "田"}, auto_repair=True)
     with fitz.open(stream=raw, filetype="pdf") as doc:
         spans = [s for block in doc[0].get_text("dict")["blocks"] for line in block["lines"] for s in line["spans"]]
-        assert next(s for s in spans if "田" in s["text"])["font"].startswith("NotoSansCJK")
-        assert next(s for s in spans if "Client" in s["text"])["font"].startswith("NotoSans-Regular")
+        assert next(s for s in spans if "田" in s["text"])["font"].replace(" ", "").replace("-", "").casefold() == "notosanscjkhkregular"
+        assert next(s for s in spans if "Client" in s["text"])["font"].replace(" ", "").replace("-", "").casefold() == "notosansregular"
     assert template.elements[0].font.family == "Noto Sans" and not template.elements[0].glyph_repairs
     with pytest.raises(CompositionError, match="U\\+7530"):
         render_preview(template, {"Name": "田"})

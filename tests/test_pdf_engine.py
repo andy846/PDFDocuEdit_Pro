@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from threading import Event, Thread
 
-import fitz
+import pymupdf as fitz
 import pytest
 
 import core.pdf_engine as pdf_engine_module

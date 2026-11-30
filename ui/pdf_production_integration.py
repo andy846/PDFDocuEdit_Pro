@@ -1,7 +1,7 @@
 """Narrow main-window integration for PDF Production Tools."""
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 from PyQt6 import sip
 from PyQt6.QtWidgets import QFileDialog
 

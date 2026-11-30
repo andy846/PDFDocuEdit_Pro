@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from enum import StrEnum
 from math import hypot
 
-import fitz
+import pymupdf as fitz
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import QApplication, QLineEdit, QWidget

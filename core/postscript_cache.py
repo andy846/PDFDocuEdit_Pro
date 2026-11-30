@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from core.cancellation import TaskCancelled
 from core.pdf_io import validate_pdf_file

@@ -10,7 +10,7 @@ from bisect import bisect_right
 from collections import OrderedDict, deque
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 from PyQt6.QtCore import (
     QAbstractTableModel,
     QItemSelectionModel,

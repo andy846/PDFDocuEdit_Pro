@@ -7,7 +7,7 @@ import re
 from contextlib import ExitStack
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 import segno
 from barcode import ITF, Code128
 from PIL import Image

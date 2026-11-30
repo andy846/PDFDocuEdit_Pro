@@ -6,7 +6,7 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from core.pdf_runtime import qpdf_executable
 from core.platform_service import PlatformService

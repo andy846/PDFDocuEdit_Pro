@@ -15,8 +15,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-import fitz
 import numpy as np
+import pymupdf as fitz
 
 from core.diagnostics import log_failure
 

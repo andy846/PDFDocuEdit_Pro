@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from core.diagnostics import log_failure
 from core.measurement import copy_page_scale, copy_page_scales

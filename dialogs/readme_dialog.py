@@ -25,6 +25,18 @@ is a separate Windows workspace for AFP inspection and conversion. Documents
 and customer data are processed locally. The current production distribution
 supports Windows x64, with an account-enabled Apple Silicon Mac testing build (not Apple notarized).
 
+## New in v3.21.0 — PyMuPDF 2.2
+
+* **Deep Search → Fuzzy text matching** allows one edit per text match. Results
+  show the matched text and edit distance. Exact text remains the default.
+  Barcodes always use exact matching.
+* **Repair PDF → Safe Repair → Use MuPDF native repair** checks an isolated
+  working copy with MuPDF before validating the derived PDF. Safe Repair
+  defaults to the existing qpdf rewrite.
+* Fill existing AcroForms with hierarchical calculation fields. Supported
+  formulas use the built-in evaluator. Review any unsupported-script findings.
+* Built-in stamps keep their intended orientation on rotated pages.
+
 ## New in v3.20.1: AFP network files and wheel zoom
 
 * Open AFP files from mapped Windows network drives or SMB shares. AFP Studio

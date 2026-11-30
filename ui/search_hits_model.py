@@ -74,7 +74,7 @@ class SearchHitsModel(QAbstractTableModel):
         if hit is None:
             return "Loading…" if role == Qt.ItemDataRole.DisplayRole and index.column() == 0 else None
         if role == Qt.ItemDataRole.DisplayRole:
-            return (hit.filename, hit.page, hit.keyword, hit.source.title(),
+            return (hit.filename, hit.page, hit.keyword, hit.source_label,
                     hit.context)[index.column()]
         if role == Qt.ItemDataRole.ToolTipRole:
             return hit.path if index.column() == 0 else hit.context

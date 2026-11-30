@@ -11,7 +11,7 @@ from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from composition.data.sequences import open_records
 from composition.data.source import import_records, normalize_field, suggest_import

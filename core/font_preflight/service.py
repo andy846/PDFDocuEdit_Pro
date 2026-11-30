@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import fitz
+import pymupdf as fitz
 
 from core.io_atomic import atomic_output
 from core.pdf_io import validate_pdf_file

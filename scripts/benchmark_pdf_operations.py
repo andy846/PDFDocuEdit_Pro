@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def one_case(pages, directory, operation):
     sys.path.insert(0, str(ROOT))
-    import fitz
+    import pymupdf as fitz
 
     from composition.production.resources import peak_memory
     from core.pdf_operations.model import PdfOptions

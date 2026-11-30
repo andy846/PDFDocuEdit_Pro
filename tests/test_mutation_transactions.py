@@ -1,6 +1,6 @@
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 import pytest
 
 from core.pdf_engine import PdfEngine, PdfEngineError

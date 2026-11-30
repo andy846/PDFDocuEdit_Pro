@@ -3,7 +3,7 @@ from pathlib import Path
 from threading import Event, get_ident
 from time import monotonic
 
-import fitz
+import pymupdf as fitz
 import pytest
 from PyQt6.QtCore import QTimer
 from PyQt6.QtTest import QTest

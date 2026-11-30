@@ -54,7 +54,7 @@ def peak_memory_mb():
 
 
 def single(pages):
-    import fitz
+    import pymupdf as fitz
 
     from core.font_preflight.inventory import analyze
 

@@ -52,7 +52,7 @@ class SearchRuntime:
         with self.condition:
             return bool(self.updates)
 
-    def run(self, folder, query, subfolders, barcodes):
+    def run(self, folder, query, subfolders, barcodes, fuzzy_text=False):
         store = SearchResultsStore.open_writer(self.path)
         first_context = ""
 
@@ -74,7 +74,7 @@ class SearchRuntime:
         try:
             return search_folder_detailed(folder, query, subfolders, barcodes,
                                           on_batch=batch, progress=progress,
-                                          is_cancelled=self.checkpoint)
+                                          is_cancelled=self.checkpoint, fuzzy_text=fuzzy_text)
         finally:
             try:
                 store.remove_incomplete_files()

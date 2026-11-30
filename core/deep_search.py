@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from core.tools import ToolError, _pdf_files
 
@@ -26,6 +26,13 @@ class SearchHit:
     source: str  # "text" or "barcode"
     context: str
     position: int
+    edit_distance: int | None = None
+
+    @property
+    def source_label(self) -> str:
+        if self.edit_distance is not None:
+            return f"Text · edit distance {self.edit_distance}"
+        return self.source.title()
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +121,21 @@ def _barcode_values(page: fitz.Page) -> Iterable[str]:
     return tuple(item.data.decode("utf-8", errors="replace") for item in decode(image))
 
 
+def _fuzzy_matches(page, textpage, keywords, path, filename, page_number, is_cancelled):
+    found = []
+    for keyword in keywords:
+        if is_cancelled and is_cancelled():
+            break
+        for match in page.search_for_fuzzy(keyword, max_edits=1, textpage=textpage):
+            rect = match["quads"][0].rect
+            found.append((rect.y0, rect.x0, keyword, match["text"], match["distance"]))
+    found.sort(key=lambda item: item[:2])
+    return [
+        SearchHit(path, filename, page_number, keyword, "text", context, position, distance)
+        for position, (_, _, keyword, context, distance) in enumerate(found)
+    ]
+
+
 def search_folder_detailed(
     folder_path: str | Path,
     query: str,
@@ -124,12 +146,18 @@ def search_folder_detailed(
     progress: Callable[[int, int, str], None] | None = None,
     is_cancelled: Callable[[], bool] | None = None,
     batch_size: int = 200,
+    fuzzy_text: bool = False,
 ) -> SearchRun:
     """Stream occurrence-level results without retaining them all in RAM."""
     folder = Path(folder_path).expanduser().resolve()
     if not folder.is_dir():
         raise ToolError("Choose a valid folder to search.")
     keywords = parse_keywords(query)
+    if fuzzy_text:
+        if any(len(" ".join(term.casefold().split())) < 2 for term in keywords):
+            raise ToolError("Each fuzzy search term must contain at least two characters.")
+        if not hasattr(fitz.Page, "search_for_fuzzy"):
+            raise ToolError("Fuzzy text matching requires PyMuPDF 2.2.")
     patterns = tuple((term, re.compile(re.escape(term), re.IGNORECASE)) for term in keywords)
     files = _pdf_files(folder, include_subfolders)
     pending: list[SearchHit] = []
@@ -154,11 +182,16 @@ def search_folder_detailed(
                         break
                     if progress:
                         progress(processed, len(files), f"{path.name} · page {page_index + 1}/{page_count}")
-                    content = page.get_text()
+                    textpage = page.get_textpage(flags=(fitz.TEXT_PRESERVE_WHITESPACE
+                        | fitz.TEXT_PRESERVE_LIGATURES | fitz.TEXT_MEDIABOX_CLIP)) if fuzzy_text else None
+                    content = page.get_text(textpage=textpage) if fuzzy_text else page.get_text()
                     if content.strip():
                         searchable_pages += 1
                     page_number = page_index + 1
-                    hits = _matches(content, patterns, path_text, path.name, page_number, "text")
+                    hits = (
+                        _fuzzy_matches(page, textpage, keywords, path_text, path.name, page_number, is_cancelled)
+                        if fuzzy_text else _matches(content, patterns, path_text, path.name, page_number, "text")
+                    )
                     if is_cancelled and is_cancelled():
                         break
                     if search_barcodes:

@@ -9,7 +9,7 @@ import math
 import re
 import uuid
 
-import fitz
+import pymupdf as fitz
 
 
 class AppearanceError(ValueError):

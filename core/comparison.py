@@ -8,8 +8,8 @@ import unicodedata
 from dataclasses import dataclass
 
 import cv2
-import fitz
 import numpy as np
+import pymupdf as fitz
 
 from core.tasks import TaskCancelled
 

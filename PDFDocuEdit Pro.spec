@@ -200,7 +200,8 @@ except Exception:
 _hiddenimports = [
     "PyQt6.QtSvg",
     "PyQt6.QtPrintSupport",
-    "fitz",
+    "fitz",  # pdf2docx 0.5.8 still imports the compatibility entry point.
+    "pymupdf._textsearch",
     "pdf2docx",
     "openpyxl",
     "xlrd",

@@ -15,7 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
 
-import fitz
+import pymupdf as fitz
 from PyQt6.QtCore import (
     QBuffer,
     QByteArray,

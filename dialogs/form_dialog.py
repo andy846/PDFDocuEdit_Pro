@@ -1,7 +1,7 @@
 """Staged AcroForm editor. The preview owns a private document."""
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QAbstractItemView,

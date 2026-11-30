@@ -4,7 +4,7 @@ import pytest
 from core.forms import FormError, apply_values, enumerate_fields, parse_calculation, validate_values
 
 
-def form_pdf():
+def form_pdf(*, calculated=True):
     doc = fitz.open()
     page = doc.new_page()
     for index, (name, value, script) in enumerate((('A', '2', None), ('B', '3', None),
@@ -13,7 +13,7 @@ def form_pdf():
         widget.field_name = name
         widget.field_type = fitz.PDF_WIDGET_TYPE_TEXT
         widget.field_value = value
-        widget.script_calc = script
+        widget.script_calc = script if calculated else None
         widget.rect = fitz.Rect(20, 30 + index * 40, 250, 60 + index * 40)
         page.add_widget(widget)
     return doc
@@ -56,12 +56,7 @@ def test_dependency_and_validation_failures():
 
 
 def test_unicode_appearance_retains_editable_value():
-    with form_pdf() as doc:
-        # No calculation can consume this text field.
-        page = doc[0]
-        widget = page.load_widget(enumerate_fields(doc)[2].widgets[0].xref)
-        widget.script_calc = None
-        widget.update()
+    with form_pdf(calculated=False) as doc:
         apply_values(doc, {'A': '中文測試 English'})
         with fitz.open(stream=doc.tobytes(), filetype='pdf') as saved:
             assert enumerate_fields(saved)[0].value == '中文測試 English'

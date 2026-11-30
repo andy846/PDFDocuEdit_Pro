@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 import fitz
+import pytest
 from PyQt6.QtWidgets import QApplication
 
 from core.deep_search import (
@@ -17,6 +18,7 @@ from core.deep_search import (
     parse_keywords,
     search_folder_detailed,
 )
+from core.deep_search_runtime import read_search_query
 from core.search_report import ReportMeta, export_csv, export_html
 from core.search_results_store import SearchResultsStore
 from ui.deep_search_dialog import DeepSearchDialog
@@ -31,9 +33,9 @@ def _pdf(path: Path, *texts: str) -> None:
         document.save(path)
 
 
-def _meta(*, complete: bool = True, scope: str = "All results") -> ReportMeta:
+def _meta(*, complete: bool = True, scope: str = "All results", fuzzy_text: bool = False) -> ReportMeta:
     return ReportMeta("apple, pear", "C:/reports", "2026-09-29T12:00:00+08:00",
-                      1.2, 2, 2, True, False, complete, scope)
+                      1.2, 2, 2, True, False, complete, scope, fuzzy_text=fuzzy_text)
 
 
 def test_detailed_search_counts_every_occurrence_and_keyword(tmp_path: Path) -> None:
@@ -65,6 +67,83 @@ def test_detailed_search_checks_barcodes_even_when_text_matches(tmp_path: Path,
     assert [hit.source for batch in batches for hit in batch.hits] == [
         "text", "barcode", "barcode"
     ]
+
+
+@pytest.mark.skipif(not hasattr(fitz.Page, "search_for_fuzzy"), reason="PyMuPDF 2.2 API")
+def test_fuzzy_text_uses_native_matches_and_keeps_barcodes_literal(tmp_path, monkeypatch):
+    path = tmp_path / "sample.pdf"
+    with fitz.open() as document:
+        page = document.new_page()
+        page.insert_text((72, 72), "Acc0unt Number")
+        page.insert_text((72, 108), "投資成績", fontname="china-t")
+        document.save(path)
+    monkeypatch.setattr("core.deep_search._barcode_values", lambda _page: ("Acc0unt Number", "Account Number"))
+    batches = []
+    run = search_folder_detailed(tmp_path, "Account Number, 投資成果", True, True,
+                                 on_batch=batches.append, fuzzy_text=True)
+    hits = [hit for batch in batches for hit in batch.hits]
+    assert run.errors == 0
+    assert [(hit.keyword, hit.source, hit.edit_distance) for hit in hits] == [
+        ("Account Number", "text", 1), ("投資成果", "text", 1), ("Account Number", "barcode", None),
+    ]
+    store = SearchResultsStore()
+    try:
+        for batch in batches:
+            store.add(batch)
+        report = export_csv(store, tmp_path / "matches.csv", _meta(fuzzy_text=True))
+        with report.open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        assert any(row["Matched text"] == "Acc0unt Number" and row["Edit distance"] == "1" for row in rows)
+    finally:
+        store.close()
+
+
+def test_fuzzy_rejects_too_short_keyword_before_opening_files(tmp_path):
+    from core.tools import ToolError
+
+    with pytest.raises(ToolError, match="at least two characters"):
+        search_folder_detailed(tmp_path, "A", fuzzy_text=True, on_batch=lambda _: None)
+
+
+@pytest.mark.skipif(not hasattr(fitz.Page, "search_for_fuzzy"), reason="PyMuPDF 2.2 API")
+def test_sort_restores_selected_fuzzy_occurrence_on_same_page(tmp_path):
+    with fitz.open() as document:
+        page = document.new_page()
+        page.insert_text((72, 72), "Acc0unt Number")
+        page.insert_text((72, 108), "Account Number")
+        document.save(tmp_path / "sample.pdf")
+    store = SearchResultsStore()
+    try:
+        run = search_folder_detailed(tmp_path, "Account Number", fuzzy_text=True, on_batch=store.add)
+        assert run.matches == 2
+        selected, _ = store.hit_page(0, 2)
+        assert selected.context == "Acc0unt Number"
+        result = read_search_query(store.path, {
+            "kind": "header", "paths": None, "keyword": "", "source": "",
+            "order": "context COLLATE NOCASE DESC, id", "selected": selected,
+        })
+        assert result["selected_row"] == 1
+        assert result["rows"][1] == selected
+    finally:
+        store.close()
+
+
+@pytest.mark.skipif(not hasattr(fitz.Page, "search_for_fuzzy"), reason="PyMuPDF 2.2 API")
+def test_fuzzy_cancellation_stops_before_the_next_term(tmp_path, monkeypatch):
+    _pdf(tmp_path / "a.pdf", "Account Number, Other Keyword")
+    seen = []
+    native = fitz.Page.search_for_fuzzy
+
+    def track(page, needle, **kwargs):
+        seen.append(needle)
+        return native(page, needle, **kwargs)
+
+    monkeypatch.setattr(fitz.Page, "search_for_fuzzy", track)
+    batches = []
+    run = search_folder_detailed(tmp_path, "Account Number, Other Keyword", fuzzy_text=True,
+                                 on_batch=batches.append, is_cancelled=lambda: bool(seen))
+    assert seen == ["Account Number"]
+    assert run.files_processed == 0 and not batches
 
 
 def test_store_pages_full_results_and_removes_interrupted_file(tmp_path: Path) -> None:

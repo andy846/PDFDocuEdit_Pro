@@ -12,7 +12,7 @@ from dataclasses import asdict
 from itertools import islice
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from composition.engine.assets import qpdf_executable
 from composition.media.planner import PrintPlan, overlay_plan

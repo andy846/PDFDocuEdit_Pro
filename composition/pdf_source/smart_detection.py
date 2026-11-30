@@ -9,7 +9,7 @@ from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from composition.production.generator import check_cancel
 from composition.template.model import MM_TO_PT, CompositionError

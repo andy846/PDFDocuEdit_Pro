@@ -27,6 +27,7 @@ class PdfOptions:
     acknowledge_signatures: bool = False
     acknowledge_raster: bool = False
     acknowledge_recovery: bool = False
+    native_repair: bool = False
 
     def validate(self, page_count=None):
         if self.operation not in ("flatten", "repair") or self.mode not in ("safe", "normalise", "maximum"):
@@ -45,6 +46,8 @@ class PdfOptions:
             raise PdfOperationError("Safe Repair cannot apply destructive normalisation options.")
         if self.operation == "repair" and self.mode == "maximum" and self.pages is not None:
             raise PdfOperationError("Maximum Compatibility rebuilds the entire document.")
+        if self.native_repair and (self.operation, self.mode) != ("repair", "safe"):
+            raise PdfOperationError("MuPDF native repair is available in Safe Repair only.")
 
     @classmethod
     def from_dict(cls, raw):

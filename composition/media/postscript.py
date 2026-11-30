@@ -12,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 from time import monotonic
 
-import fitz
+import pymupdf as fitz
 
 from composition.production.generator import check_cancel
 from composition.template.model import CompositionError

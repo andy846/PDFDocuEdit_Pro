@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from .capabilities import bundled_tesseract_runtime
 from .measurement import copy_page_scales

@@ -25,6 +25,7 @@ class ReportMeta:
     search_barcodes: bool
     completed: bool
     scope: str
+    fuzzy_text: bool = False
 
 
 def _safe_csv(value: object) -> str:
@@ -90,6 +91,8 @@ border-radius:0;padding:0 0 15px}header p{color:#596a7c}.panel,.file,.stat{box-s
                    ("Files scanned", f"{meta.processed_files} of {meta.total_files}"),
                    ("Subfolders", "Included" if meta.include_subfolders else "Excluded"),
                    ("Barcodes", "Included" if meta.search_barcodes else "Excluded"))
+        if meta.fuzzy_text:
+            details += (("Text matching", "Fuzzy · up to one edit"),)
         for label, value in details:
             output.write(f"<dt>{label}</dt><dd>{html.escape(value)}</dd>")
         output.write("</dl></section><section><h2>Matches</h2>")
@@ -103,9 +106,10 @@ border-radius:0;padding:0 0 15px}header p{color:#596a7c}.panel,.file,.stat{box-s
                 output.write(f"<article class='file'><h3>{html.escape(hit.filename)}</h3>"
                              f"<div class='path'>{html.escape(hit.path)}</div>")
                 previous_path = hit.path
+            context = _mark(hit.context, hit.keyword) if hit.edit_distance is None else html.escape(hit.context)
             output.write(f"<div class='hit'><div class='hit-head'>Page {hit.page} · "
-                         f"{html.escape(hit.keyword)} · {html.escape(hit.source.title())}</div>"
-                         f"<p class='context'>{_mark(hit.context, hit.keyword)}</p></div>")
+                         f"{html.escape(hit.keyword)} · {html.escape(hit.source_label)}</div>"
+                         f"<p class='context'>{context}</p></div>")
         if previous_path is not None:
             output.write("</article>")
         output.write("</section><section class='panel'><h2>Files that could not be searched</h2>")
@@ -127,16 +131,19 @@ def export_csv(store: SearchResultsStore, target: str | Path, meta: ReportMeta,
     destination = Path(target)
     with destination.open("w", newline="", encoding="utf-8-sig") as output:
         writer = csv.writer(output)
+        extra_columns = ["Matched text", "Edit distance"] if meta.fuzzy_text else []
         writer.writerow(["Record type", "File name", "Path", "Page", "Keyword",
-                         "Source", "Context", "Error", "Search status", "Export scope"])
+                         "Source", "Context", "Error", "Search status", "Export scope", *extra_columns])
         status = "complete" if meta.completed else "incomplete"
         for hit in store.iter_hits(paths, keyword, source):
+            extra = [_safe_csv(hit.context), hit.edit_distance] if hit.edit_distance is not None else ["", ""]
             writer.writerow(["match", _safe_csv(hit.filename), _safe_csv(hit.path),
                              hit.page, _safe_csv(hit.keyword), hit.source,
-                             _safe_csv(hit.context), "", status, meta.scope])
+                             _safe_csv(hit.context), "", status, meta.scope, *(extra if meta.fuzzy_text else [])])
         for issue in store.issues():
             writer.writerow(["error", _safe_csv(issue.filename), _safe_csv(issue.path),
-                             "", "", "", "", _safe_csv(issue.message), status, meta.scope])
+                             "", "", "", "", _safe_csv(issue.message), status, meta.scope,
+                             *(["", ""] if meta.fuzzy_text else [])])
     return destination
 
 
@@ -152,7 +159,8 @@ def export_text(store: SearchResultsStore, target: str | Path, meta: ReportMeta,
                      f"{meta.processed_files}/{meta.total_files}\n"
                      f"Occurrences: {hits}; matching files: {files}; matching pages: {pages}\n\n")
         for hit in store.iter_hits(paths, keyword, source):
-            output.write(f"{hit.filename} | Page {hit.page} | {hit.keyword} | {hit.source}\n"
+            label = hit.source_label if hit.edit_distance is not None else hit.source
+            output.write(f"{hit.filename} | Page {hit.page} | {hit.keyword} | {label}\n"
                          f"{hit.path}\n{hit.context}\n\n")
         issues = store.issues()
         if issues:

@@ -7,7 +7,7 @@ import os
 import tempfile
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from core.diagnostics import log_failure
 

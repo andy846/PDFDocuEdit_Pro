@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from composition.pdf_source.model import EnvelopeSettings
 from composition.pdf_source.source import inspect_source

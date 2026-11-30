@@ -47,7 +47,7 @@ def memory(pid):
 
 
 def main():
-    import fitz
+    import pymupdf as fitz
 
     from core.printing import (
         PrintJob,

@@ -91,6 +91,7 @@ class DeepSearchDialog(ToolDialog):
         self._run_folder = initial_folder
         self._run_subfolders = True
         self._run_barcodes = False
+        self._run_fuzzy_text = False
         self._refresh_scheduled = False
         self._runtime = None
         self._queries = None
@@ -171,6 +172,8 @@ class DeepSearchDialog(ToolDialog):
         self.open_option.setToolTip("How a result document is opened")
         options_row.addWidget(self.subfolders)
         options_row.addWidget(self.barcodes)
+        self.fuzzy_text = QCheckBox("Fuzzy text matching")
+        self.fuzzy_text.setToolTip("Allow one insertion, deletion, or substitution per text match. Barcode matching stays exact.")
         options_row.addStretch(1)
         options_row.addWidget(QLabel("Open:"))
         options_row.addWidget(self.open_option)
@@ -178,6 +181,7 @@ class DeepSearchDialog(ToolDialog):
 
         # --- status row ---
         status_row = QHBoxLayout()
+        status_row.addWidget(self.fuzzy_text)
         self.status = QLabel("Ready")
         self.status.setObjectName("secondary")
         self.status.setWordWrap(True)
@@ -284,7 +288,7 @@ class DeepSearchDialog(ToolDialog):
             lambda *_args: self._update_hit_preview()
         )
 
-        self._compact_rows = (folder_row, search_row, options_row, filter_row, actions)
+        self._compact_rows = (folder_row, search_row, options_row, status_row, filter_row, actions)
         self._fit_compact_rows()
 
     def showEvent(self, event):
@@ -412,6 +416,7 @@ class DeepSearchDialog(ToolDialog):
         self._run_folder = folder
         self._run_subfolders = self.subfolders.isChecked()
         self._run_barcodes = self.barcodes.isChecked()
+        self._run_fuzzy_text = self.fuzzy_text.isChecked()
         self._run_completed = False
         self._search_error = False
         self.search_button.setEnabled(False)
@@ -423,7 +428,7 @@ class DeepSearchDialog(ToolDialog):
         self._processed_files = 0
         self._total_files = 0
         task = FunctionTask(self._runtime.run, folder, query,
-                            self._run_subfolders, self._run_barcodes)
+                            self._run_subfolders, self._run_barcodes, self._run_fuzzy_text)
         self._task = task
         task.signals.result.connect(self._detailed_result)
         task.signals.error.connect(self._on_search_error)
@@ -806,7 +811,7 @@ class DeepSearchDialog(ToolDialog):
             f"<h3>{html.escape(hit.filename)}</h3>"
             f"<p>{html.escape(hit.path)}</p>"
             f"<p><b>Page {hit.page} · {html.escape(hit.keyword)} · "
-            f"{html.escape(hit.source.title())}</b></p>"
+            f"{html.escape(hit.source_label)}</b></p>"
             f"<p>{self._highlight(hit.context, [hit.keyword])}</p>"
         )
 
@@ -866,7 +871,8 @@ class DeepSearchDialog(ToolDialog):
             if "match_count" in result:
                 hits = hits if hits is not None else self._store.hit_page(0, 20, (str(result["path"]),))
                 for hit in hits:
-                    parts.append(f"<p><b>Page {hit.page} · {html.escape(hit.keyword)}:</b><br/>"
+                    label = f" · {html.escape(hit.source_label)}" if hit.edit_distance is not None else ""
+                    parts.append(f"<p><b>Page {hit.page} · {html.escape(hit.keyword)}{label}</b><br/>"
                                  f"{self._highlight(hit.context, [hit.keyword])}</p>")
                 if int(result["match_count"]) > len(hits):
                     parts.append("<p>More occurrences are available in the Matches tab.</p>")
@@ -1062,7 +1068,7 @@ class DeepSearchDialog(ToolDialog):
             self._searched_at or datetime.now().astimezone().isoformat(timespec="seconds"),
             self._run_elapsed, self._processed_files,
             self._total_files, self._run_subfolders, self._run_barcodes,
-            self._run_completed, scope,
+            self._run_completed, scope, fuzzy_text=self._run_fuzzy_text,
         )
 
     def reject(self) -> None:

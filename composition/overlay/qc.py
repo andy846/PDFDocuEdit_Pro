@@ -1,7 +1,7 @@
 """Exact payload decoding on cropped mark areas in the final assembled PDF."""
 from __future__ import annotations
 
-import fitz
+import pymupdf as fitz
 from PIL import Image
 
 from composition.template.model import CompositionError

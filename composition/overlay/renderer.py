@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from composition.engine.renderer import Renderer
 from composition.engine.rules import ElementPlan, Selection

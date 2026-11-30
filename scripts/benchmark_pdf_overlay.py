@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def one_case(pages, directory, duplex, chunk):
     sys.path.insert(0, str(ROOT))
-    import fitz
+    import pymupdf as fitz
 
     from composition.overlay.generator import generate
     from composition.overlay.model import BarcodeProfile, EnvelopeSpec, OverlayJob, OverlayObject

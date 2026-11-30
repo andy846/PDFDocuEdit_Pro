@@ -399,7 +399,7 @@ def test_first_show_preserves_compact_search_rows_and_results(qt_application, mo
         assert abs(query.center().y() - search.center().y()) <= 2
         assert abs(query.center().y() - pause.center().y()) <= 2
         assert dialog.tabs.height() >= dialog.height() * .45
-        for control in (dialog.query, dialog.pause_button, dialog.open_option,
+        for control in (dialog.query, dialog.pause_button, dialog.open_option, dialog.fuzzy_text,
                         dialog.export_button, dialog.export_scope):
             rect = QRect(control.mapTo(viewport, QPoint()), control.size())
             assert viewport.rect().contains(rect), (viewport.rect(), rect)

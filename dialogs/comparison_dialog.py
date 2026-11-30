@@ -1,7 +1,7 @@
 """Independent read-only comparison workspace with cooperative background jobs."""
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 from PyQt6.QtCore import Qt, QThreadPool, QTimer
 from PyQt6.QtWidgets import (
     QAbstractItemView,

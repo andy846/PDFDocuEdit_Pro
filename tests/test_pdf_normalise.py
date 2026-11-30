@@ -51,6 +51,59 @@ def test_rebuilds_recoverable_xref_and_retains_incremental_content(tmp_path):
     assert broken.read_bytes() == raw and result["structure_after"]["status"] == "OK"
 
 
+@pytest.mark.skipif(not hasattr(fitz.Document, "repair"), reason="PyMuPDF repair API")
+def test_native_repair_rewrites_recoverable_xref_and_keeps_source(tmp_path):
+    source = source_file(tmp_path)
+    damaged = re.sub(rb"startxref\s+\d+", b"startxref\n1", source.read_bytes())
+    source.write_bytes(damaged)
+    options = PdfOptions(operation="repair", annotations=False, native_repair=True)
+    result = execute(analyse(source, options), tmp_path / "out")
+    assert any(change.get("backend") == "MuPDF" for change in result["changes"])
+    assert result["structure_after"]["status"] == "OK"
+    assert source.read_bytes() == damaged
+    with fitz.open(result["output_pdf"]) as output:
+        assert not output.is_repaired
+
+
+@pytest.mark.skipif(not hasattr(fitz.Document, "repair"), reason="PyMuPDF repair API")
+def test_native_repair_does_not_publish_when_save_requires_repair(tmp_path, monkeypatch):
+    source = source_file(tmp_path)
+    original = source.read_bytes()
+    plan = analyse(source, PdfOptions(operation="repair", annotations=False, native_repair=True))
+    save = fitz.Document.save
+
+    def fail_after_snapshot(doc, target, **kwargs):
+        if kwargs.get("raise_on_repair") and Path(target).name != "source-snapshot.pdf":
+            raise RuntimeError("repair required during save")
+        return save(doc, target, **kwargs)
+
+    monkeypatch.setattr(fitz.Document, "save", fail_after_snapshot)
+    output = tmp_path / "out"
+    with pytest.raises(RuntimeError, match="repair required during save"):
+        execute(plan, output)
+    assert source.read_bytes() == original
+    assert not list(output.rglob("*.pdf"))
+    assert all(item.name.startswith("failed-") for item in output.iterdir())
+
+
+@pytest.mark.skipif(not hasattr(fitz.Document, "repair"), reason="PyMuPDF repair API")
+def test_native_repair_authenticates_and_keeps_output_encrypted(tmp_path):
+    path = tmp_path / "encrypted.pdf"
+    with fitz.open() as pdf:
+        pdf.new_page().insert_text((40, 40), "Repair test")
+        pdf.save(path, encryption=fitz.PDF_ENCRYPT_AES_256,
+                 user_pw="source-test", owner_pw="owner-test", permissions=fitz.PDF_PERM_PRINT)
+    source = path.read_bytes()
+    options = PdfOptions(operation="repair", annotations=False, native_repair=True)
+    plan = analyse(path, options, password="source-test")
+    result = execute(plan, tmp_path / "out", password="source-test", output_password="output-test")
+    assert path.read_bytes() == source
+    with fitz.open(result["output_pdf"]) as pdf:
+        assert pdf.needs_pass and pdf.authenticate("output-test")
+        assert "Repair test" in pdf[0].get_text()
+        assert pdf.permissions & fitz.PDF_PERM_PRINT
+
+
 def test_signed_widget_requires_acknowledgement_without_claiming_signature_verification(tmp_path):
     path = tmp_path / "signature-marker.pdf"
     with fitz.open() as doc:

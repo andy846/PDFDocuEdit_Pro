@@ -23,7 +23,7 @@ class SearchResultsStore:
             CREATE TABLE hits (
                 id INTEGER PRIMARY KEY, path TEXT NOT NULL, filename TEXT NOT NULL,
                 page INTEGER NOT NULL, keyword TEXT NOT NULL, source TEXT NOT NULL,
-                context TEXT NOT NULL, position INTEGER NOT NULL
+                context TEXT NOT NULL, position INTEGER NOT NULL, edit_distance INTEGER
             );
             CREATE TABLE files (
                 path TEXT PRIMARY KEY, filename TEXT NOT NULL, pages INTEGER NOT NULL,
@@ -76,9 +76,9 @@ class SearchResultsStore:
         with self.db:
             if batch.hits:
                 self.db.executemany(
-                    "INSERT INTO hits(path, filename, page, keyword, source, context, position) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    ((h.path, h.filename, h.page, h.keyword, h.source, h.context, h.position)
+                    "INSERT INTO hits(path, filename, page, keyword, source, context, position, edit_distance) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    ((h.path, h.filename, h.page, h.keyword, h.source, h.context, h.position, h.edit_distance)
                      for h in batch.hits),
                 )
             if batch.file:
@@ -139,7 +139,7 @@ class SearchResultsStore:
                   order: str = "path COLLATE NOCASE, page, position, id") -> Iterator[SearchHit]:
         where, args = self._where(paths, keyword, source)
         cursor = self.db.execute(
-            "SELECT path, filename, page, keyword, source, context, position "
+            "SELECT path, filename, page, keyword, source, context, position, edit_distance "
             f"FROM hits{where} ORDER BY {order}", args
         )
         for row in cursor:
@@ -151,7 +151,7 @@ class SearchResultsStore:
                  *, cutoff: int | None = None) -> list[SearchHit]:
         where, args = self._where(paths, keyword, source, cutoff)
         rows = self.db.execute(
-            "SELECT path, filename, page, keyword, source, context, position "
+            "SELECT path, filename, page, keyword, source, context, position, edit_distance "
             f"FROM hits{where} ORDER BY {order} LIMIT ? OFFSET ?",
             (*args, limit, offset),
         )

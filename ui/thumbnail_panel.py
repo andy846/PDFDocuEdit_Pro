@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from threading import Event
 
-import fitz
+import pymupdf as fitz
 from PyQt6.QtCore import (
     QAbstractListModel,
     QEvent,

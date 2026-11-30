@@ -15,7 +15,7 @@ from contextlib import ExitStack, closing
 from dataclasses import asdict
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 
 from composition.data.sequences import open_records, sequence_record
 from composition.engine.barcode_profiles import INSERTER_I25, profile_values

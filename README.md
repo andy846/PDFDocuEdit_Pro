@@ -1,8 +1,15 @@
-# PDFDocuEdit Pro V3.20.1
+# PDFDocuEdit Pro V3.21.0
 
 > Windows 日常開發／實測固定使用 `D:\Python_Project\PDFdocuEdit_Pro` 及 `.venv-dev`；啟動請用 `scripts\launch_dev.cmd`。[開發位置、環境及回退說明](docs/DEVELOPMENT_WORKSPACE.md)。
 
 **PDF Editing & Print Production Suite** — PDF Workspace 支援 PDF 編輯，Document Designer 支援 Mail Merge、PDF 套印及可覆核的生產工作流。Windows 版加入獨立 AFP Studio。文件及客戶資料在本機處理。
+
+## v3.21.0 — PyMuPDF 2.2
+
+- Deep Search 預設精確搜尋，可選 **Fuzzy text matching**，按實際命中文字及編輯距離覆核。條碼仍用精確匹配。
+- **Repair PDF → Safe Repair** 可選 MuPDF 原生修復，預設沿用 qpdf。兩種模式都會驗證衍生 PDF。
+- 改善階層表單計算及旋轉頁面嘅內建 Stamp。
+- 現有 Windows x64 Managed Launcher 可用 **Check for Updates** 升級。[發布說明](docs/RELEASE_NOTES_3.21.0.md)
 
 ## v3.20.1：AFP 網絡開檔與滾輪縮放
 

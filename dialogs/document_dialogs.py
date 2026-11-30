@@ -7,7 +7,7 @@ from collections import OrderedDict
 from dataclasses import replace
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 from PyQt6.QtCore import (
     QEasingCurve,
     QEvent,

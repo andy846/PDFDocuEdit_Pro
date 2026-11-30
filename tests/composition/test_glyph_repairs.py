@@ -42,7 +42,7 @@ def test_only_missing_character_uses_repair_and_primary_pixels_are_unchanged():
         assert a[0].get_pixmap().samples == b[0].get_pixmap().samples
     raw = render_preview(repaired, {"Name": "\u7530"})
     parts = spans(raw)
-    assert next(span for span in parts if "\u7530" in span["text"])["font"].startswith("NotoSansCJK")
+    assert next(span for span in parts if "\u7530" in span["text"])["font"].replace(" ", "").replace("-", "").casefold() == "notosanscjkhkregular"
     assert all("CJK" not in span["font"] for span in parts if "\u7530" not in span["text"])
     assert len({round(span["origin"][1], 3) for span in parts}) == 1
     # A configured repair never replaces a glyph already supplied by the primary font.
