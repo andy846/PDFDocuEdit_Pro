@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QApplication
 
 from core import viewer as viewer_module
 from core.settings import SettingsManager
+from main import route_open_files  # Load QtNetwork before the first QApplication, as app startup does.
 
 
 @pytest.fixture
@@ -365,7 +366,6 @@ def test_no_new_documents_during_approved_exit(editor, tmp_path):
 
 
 def test_external_route_uses_last_active_pdf_window(editor, tmp_path, monkeypatch):
-    from main import route_open_files
     _, second, _ = documents(editor, tmp_path)
     assert editor.document_windows.move(second)
     child = second.window_owner

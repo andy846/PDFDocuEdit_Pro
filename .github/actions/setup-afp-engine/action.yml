@@ -1,0 +1,27 @@
+name: Pinned AFP engine for Windows acceptance
+description: Provision the independent AFP engine specified by the host build manifest.
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      run: |
+        if (-not (Test-Path -LiteralPath 'build_assets/afp_engine.json')) { exit 0 }
+        $pin = Get-Content -LiteralPath 'build_assets/afp_engine.json' -Raw | ConvertFrom-Json
+        if ($pin.schema -ne 1 -or $pin.engine_commit -cnotmatch '^[0-9a-f]{40}$') {
+          throw 'Invalid AFP engine pin.'
+        }
+        $engine = Join-Path (Split-Path -Parent $env:GITHUB_WORKSPACE) 'AFP-Production-Studio'
+        if (Test-Path -LiteralPath $engine) { throw 'AFP CI source directory must be empty.' }
+        git init $engine
+        if ($LASTEXITCODE -ne 0) { throw 'AFP source repository could not be initialized.' }
+        git -C $engine fetch --depth=1 'https://github.com/andy846/AFP-Production-Studio.git' $pin.engine_commit
+        if ($LASTEXITCODE -ne 0) { throw 'Pinned AFP engine commit is unavailable to CI.' }
+        git -C $engine checkout --detach $pin.engine_commit
+        if ($LASTEXITCODE -ne 0) { throw 'Pinned AFP engine source could not be checked out.' }
+        python -m pip install 'uv==0.12.10'
+        if ($LASTEXITCODE -ne 0) { throw 'AFP worker build environment could not be installed.' }
+        $uv = (Get-Command uv -CommandType Application).Source
+        python -c 'import sys; from pathlib import Path; from scripts.build_afp_worker import pinned_packages, provision_python; engine, uv = map(Path, sys.argv[1:]); provision_python(engine / ".venv-dev", pinned_packages(engine), uv=uv)' $engine $uv
+        if ($LASTEXITCODE -ne 0) { throw 'Pinned AFP environment could not be provisioned.' }
+        "AFP_CI_ENGINE=$engine" >> $env:GITHUB_ENV
+        "AFP_CI_COMMIT=$($pin.engine_commit)" >> $env:GITHUB_ENV

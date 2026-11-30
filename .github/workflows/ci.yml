@@ -179,6 +179,8 @@ jobs:
         run: python scripts/prepare_composition_assets.py
       - name: Prepare pinned Ghostscript
         uses: ./.github/actions/setup-postscript
+      - name: Prepare pinned AFP source and worker environment
+        uses: ./.github/actions/setup-afp-engine
       - name: Verify shortcut teardown in fresh processes
         shell: pwsh
         run: |
