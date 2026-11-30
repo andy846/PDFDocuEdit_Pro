@@ -5,7 +5,7 @@
 ## 操作
 
 1. 從既有 D 槽開發入口啟動，選上方 **AFP Studio**。窄窗標籤會縮成 **AFP**。首次切換不會啟動 worker。
-2. 按 **Open AFP**，明確選 standard／RDW 及 fallback code page；如有外部 FormDefs，可一併選取。程式會在背景建立本機快照，不修改原檔。
+2. 按 **Open AFP**，可選本機檔案、已掛載嘅網絡磁碟或 UNC 路徑（如 `\\server\share\file.afp`）。如有需要，在開檔選項設定 standard／RDW、fallback code page 及外部 FormDefs。程式會在背景建立本機唯讀來源快照。
 3. 左邊選頁或使用底部頁碼。中央會先顯示快取或 96 DPI 預覽，按縮放比例及螢幕 DPI 把目前頁更新至最高 300 DPI，上方會顯示實際 DPI。右擊畫布或按 **Shift+F10** 可翻頁、跳頁、縮放、搜尋或開啟本頁 **Media / CALL TRAY** 及 **Preview Findings**。有預覽發現時，上方會顯示 **Preview findings** 按鈕。
 4. 按 **Ctrl+F**，手動選 **Page text** 或 **AFP index**。輸入查詢後按 **Enter**。切換搜尋來源會保留目前分頁嘅查詢。新分頁會由 Page text 開始。
 5. **AFP profiles** 可新建、載入或匯入既有 AFP printer profile JSON。一般紙張／紙匣用表格編輯；進階規則保留原 schema。Save & Apply 由原有 AFP engine 驗證，成功保存於獨立 AFP library 後才套用。若保存成功但套用中斷，畫面會交代保存及套用結果。此 library 與 Designer 的 Print Media／Detection Profile Library 分開。

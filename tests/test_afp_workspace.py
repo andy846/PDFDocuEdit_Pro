@@ -2,12 +2,13 @@
 import hashlib
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtGui import QContextMenuEvent, QKeySequence
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QFileDialog, QTabBar
+from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox, QTabBar
 
 from afp.search_ui import SearchPanel
 from afp.workspace import table
@@ -20,6 +21,52 @@ from ui.workspace_modes import WorkspaceMode
 app = shared.app
 window = shared.window
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows AFP development workspace")
+
+
+def test_open_unc_path_queues_preparation_without_probing_share_on_ui_thread(window, monkeypatch):
+    host = window._mode_controller.ensure_afp_host()
+    selected = Path(r"\\server\share\synthetic.afp")
+    queued, messages = [], []
+    monkeypatch.setattr(host.supervisor, "_prepare", queued.append)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: messages.append(args[-1]))
+    pane = host.open_path(selected)
+    assert pane is not None, messages
+    assert queued == [pane.session]
+    assert pane.session.source == selected
+    assert pane.session.state == "preparing"
+    assert host.open_path(selected) is pane
+    host.close_tab(host.tabs.indexOf(pane))
+
+
+def test_open_smb_source_uses_local_preview_snapshot(window, tmp_path, monkeypatch):
+    if not PYTHON.exists():
+        pytest.skip("Independent D-drive AFP development runtime is unavailable")
+    source = tmp_path / "測試 SMB.afp"
+    original = synthetic()
+    source.write_bytes(original)
+    share_root = Path(rf"\\localhost\{source.drive[0]}$")
+    shared_path = share_root.joinpath(*source.parts[1:])
+    try:
+        shared_path.stat()
+    except OSError:
+        pytest.skip("Windows loopback SMB administrative share is unavailable")
+
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+    messages = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: messages.append(args[-1]))
+    pane = host.open_path(shared_path)
+    assert pane is not None, messages
+    wait_for(lambda: pane.session.state in {"ready", "failed"} and (pane.preview.has_image or pane.session.error))
+    assert pane.session.state == "ready", pane.session.error
+    snapshot = pane.session.snapshot
+    assert snapshot.original_path == shared_path
+    assert snapshot.path.read_bytes() == original
+    assert not str(snapshot.path).startswith("\\\\")
+    host.close_tab(host.tabs.indexOf(pane))
+    wait_for(lambda: not snapshot.directory.exists())
+    assert source.read_bytes() == original
 
 
 def test_afp_lazy_mode_and_command_isolation(window, monkeypatch):

@@ -7,7 +7,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from .snapshot import local_file, no_reparse
+from .snapshot import is_network_source, local_file, no_reparse, source_path
 
 
 def _check():
@@ -24,7 +24,8 @@ class OutputGuard:
         self._sources = {}
 
     def register(self, session_id, paths):
-        paths = tuple(no_reparse(path) for path in paths)
+        normalized = map(source_path, paths)
+        paths = tuple(path if is_network_source(path) else no_reparse(path) for path in normalized)
         with self._lock:
             self._sources[session_id] = paths
 

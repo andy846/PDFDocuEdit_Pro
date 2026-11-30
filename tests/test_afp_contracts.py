@@ -7,7 +7,7 @@ import pytest
 
 from afp.artifacts import artifact, read_artifact
 from afp.contracts import MAX_FRAME, FrameDecoder, ProtocolError, envelope, validate
-from afp.snapshot import Snapshot, local_file
+from afp.snapshot import Snapshot, local_file, source_path
 
 
 def test_protocol_incremental_and_identity():
@@ -123,6 +123,13 @@ def test_local_paths_reject_unc_and_links(tmp_path):
         pytest.skip("Windows symlink privilege unavailable")
     with pytest.raises(ValueError):
         local_file(tmp_path / "link.afp")
+
+
+@pytest.mark.parametrize("path", [r"\\?\UNC\server\share\source.afp", r"\\.\pipe\source.afp",
+                                  r"\\server\pipe\source.afp", r"\\server\IPC$\source.afp"])
+def test_afp_source_rejects_non_file_network_namespaces(path):
+    with pytest.raises(ValueError, match="absolute AFP file path or a Windows file share"):
+        source_path(path)
 
 
 def test_artifact_integrity_and_association(tmp_path):

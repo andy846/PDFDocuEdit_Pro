@@ -35,14 +35,43 @@ def no_reparse(path):
     return path
 
 
-def local_file(path):
+def source_path(path):
+    """Normalize a selected file path without contacting its volume."""
     path = Path(path)
-    if not path.is_absolute() or str(path).startswith(("\\\\", "//")):
-        raise ValueError("Select an absolute local file; network sources are not supported yet.")
-    path = no_reparse(path)
+    network = str(path).startswith(("\\\\", "//"))
+    if not path.is_absolute() or (network and (
+        os.name != "nt" or str(path).startswith(("\\\\.\\", "\\\\?\\"))
+        or path.drive.rsplit("\\", 1)[-1].casefold() in {"ipc$", "pipe", "mailslot"}
+    )):
+        raise ValueError("Select an absolute AFP file path or a Windows file share.")
+    if os.name == "nt" and any(":" in part for part in path.parts[1:]):
+        raise ValueError("Select an AFP file instead of an alternate data stream.")
+    return Path(os.path.abspath(path))
+
+
+def is_network_source(path):
+    if str(path).startswith(("\\\\", "//")):
+        return True
+    if os.name != "nt":
+        return False
+    import ctypes
+
+    # Defer filesystem access for remote and unavailable Windows drives.
+    return ctypes.windll.kernel32.GetDriveTypeW(path.anchor) in (0, 1, 4)
+
+
+def source_file(path):
+    path = no_reparse(source_path(path))
     if not path.is_file():
         raise ValueError("AFP source file is unavailable.")
     return path
+
+
+def local_file(path):
+    path = Path(path)
+    if not path.is_absolute() or str(path).startswith(("\\\\", "//")):
+        raise ValueError("Select an absolute local file.")
+    return source_file(path)
 
 
 def _signature(path):
@@ -51,7 +80,7 @@ def _signature(path):
 
 
 def capture_signatures(paths):
-    return tuple((path, _signature(path)) for path in map(local_file, paths))
+    return tuple((path, _signature(path)) for path in map(source_file, paths))
 
 
 def _check():
@@ -59,7 +88,7 @@ def _check():
 
 
 def _copy(source, target, check_cancelled):
-    source = local_file(source)
+    source = source_file(source)
     before = _signature(source)
     digest = hashlib.sha256()
     with source.open("rb") as original, target.open("xb") as copy:
@@ -70,7 +99,7 @@ def _copy(source, target, check_cancelled):
         copy.flush()
         os.fsync(copy.fileno())
     check_cancelled()
-    local_file(source)
+    source_file(source)
     if before != _signature(source):
         raise ValueError("AFP source changed while preparing its snapshot.")
     return digest.hexdigest(), before
@@ -182,10 +211,13 @@ class Snapshot:
 
     @classmethod
     def create(cls, source, parent, *, check_cancelled=_check, form_defs=()):
-        source = local_file(source)
+        source = source_path(source)
         if len(form_defs) > 16:
             raise ValueError("Select at most sixteen FormDefs.")
-        form_defs = tuple(local_file(path) for path in form_defs)
+        form_defs = tuple(source_path(path) for path in form_defs)
+        parent = source_path(parent)
+        if is_network_source(parent):
+            raise ValueError("AFP snapshots require a local working folder.")
         parent = no_reparse(parent)
         parent.mkdir(parents=True, exist_ok=True)
         check_cancelled()

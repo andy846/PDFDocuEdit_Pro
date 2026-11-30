@@ -27,7 +27,7 @@ from .contracts import (
 from .enabled import bundled_worker
 from .publication import OutputGuard
 from .resources import AGGREGATE_LIMIT, WindowsJob, private_bytes
-from .snapshot import Snapshot, capture_signatures, local_file, reap_orphans
+from .snapshot import Snapshot, capture_signatures, is_network_source, reap_orphans, source_path
 
 
 class _Prepared(QObject):
@@ -48,10 +48,16 @@ class _Prepare(QRunnable):
                 raise InterruptedError("AFP preparation cancelled.")
         try:
             snapshot = Snapshot.create(self.source, self.parent, check_cancelled=check, form_defs=self.form_defs)
-            if snapshot.original_signatures != self.open_signatures:
+            if self.open_signatures is not None and snapshot.original_signatures != self.open_signatures:
                 snapshot.cleanup()
                 self.signals.done.emit(None, "Source or FormDef changed during open. Reopen the current files.")
                 return
+        except (OSError, ValueError) as error:
+            if self.open_signatures is None:
+                message = str(error) if isinstance(error, ValueError) else "Could not read the selected files."
+                self.signals.done.emit(None, message + " Check the network share connection and read permissions.")
+            else:
+                self.signals.done.emit(None, type(error).__name__)
         except Exception as error:
             self.signals.done.emit(None, type(error).__name__)
         else:
@@ -368,11 +374,12 @@ class Supervisor(QObject):
         if self.closing or len(self.sessions) >= 4:
             raise ValueError("Close an AFP document first; at most four may be open.")
         options = options or {}
-        source = local_file(source)
-        signatures = capture_signatures((source, *options.get("form_defs", ())))
+        source = source_path(source)
+        originals = (source, *(source_path(path) for path in options.get("form_defs", ())))
+        signatures = None if any(map(is_network_source, originals)) else capture_signatures(originals)
         session = Session(self, source, options)
         session.open_signatures = signatures
-        self.outputs.register(id(session), [session.source, *session.options.get("form_defs", ())])
+        self.outputs.register(id(session), originals)
         self.sessions.append(session)
         self._prepare(session)
         self.changed.emit()

@@ -49,7 +49,7 @@ from .renderer_quality import PREVIEW_DPI, preview_dpi
 from .reports import Export
 from .search_ui import SearchPanel
 from .sheet_ui import SheetCanvas
-from .snapshot import capture_signatures, local_file
+from .snapshot import capture_signatures, source_path
 from .supervisor import Supervisor
 
 STRUCTURE_ONLY = "Structure only · Preview and media preflight unavailable"
@@ -1219,7 +1219,7 @@ class AfpWorkspace(QWidget):
         from ui.workspace import TabCloseButton
 
         try:
-            path = local_file(path)
+            path = source_path(path)
             options = self._normalized_open_options(options)
             existing = self._matching_pane(path, options)
             if existing is not None:
@@ -1259,7 +1259,7 @@ class AfpWorkspace(QWidget):
     @staticmethod
     def _normalized_open_options(options):
         options = {"input_format": "standard", "codepage": "cp500", **(options or {})}
-        options["form_defs"] = tuple(local_file(path) for path in options.get("form_defs", ()))
+        options["form_defs"] = tuple(source_path(path) for path in options.get("form_defs", ()))
         return options
 
     def _matching_pane(self, path, options):
@@ -1270,6 +1270,10 @@ class AfpWorkspace(QWidget):
             session = pane.session
             if (pane.close_requested or session.state in {"closing", "closed", "failed"}
                     or session.source != path or session.options != options):
+                continue
+            if session.open_signatures is None:
+                if session.state == "preparing":
+                    return pane
                 continue
             try:
                 if session.snapshot is not None:

@@ -23,7 +23,7 @@ from .contracts import (
     envelope,
     validate,
 )
-from .snapshot import local_file, no_reparse
+from .snapshot import local_file, no_reparse, source_path
 
 
 def require_access():
@@ -127,7 +127,7 @@ def dispatch(service, handle, root, request, context, state):
             input_format = detect_format(local_file(root / "source.afp"))
         options = OpenOptions(input_format=input_format,
                               codepage=payload.get("codepage", "cp500"), profile=profile, form_defs=tuple(paths))
-        original = local_file(payload["original_path"]) if payload.get("original_path") is not None else None
+        original = source_path(payload["original_path"]) if payload.get("original_path") is not None else None
         handle = service.open_source(SourceSnapshot(local_file(root / "source.afp"), request["source_sha256"], original), options, context)
         state["profile"] = profile
         return handle, handle.as_dict()
