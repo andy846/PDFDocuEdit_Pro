@@ -11,6 +11,7 @@ MAX_ARTIFACT = 128 * 1024 * 1024
 MAX_PDF_BYTES = 2_000_000_000
 EXPORT_ARTIFACT = re.compile(r"[0-9a-f]{32}\.(?:csv|xlsx|json)")
 RENDER_ARTIFACT = re.compile(r"[0-9a-f]{32}\.png")
+PDF_ARTIFACT = re.compile(r"[0-9a-f]{32}\.pdf")
 
 
 def _path(root, relative):
@@ -59,7 +60,7 @@ def pdf_artifact(root, path, source_sha256, check_cancelled, limit):
 
 def pdf_artifact_path(root, ref, source_sha256, limit):
     if (not isinstance(ref, dict) or ref.get("source_sha256") != source_sha256
-            or not re.fullmatch(r"[0-9a-f]{32}\.pdf", str(ref.get("path", "")))):
+            or not PDF_ARTIFACT.fullmatch(str(ref.get("path", "")))):
         raise ValueError("AFP PDF artifact does not belong to the source snapshot.")
     source = _path(root, ref["path"])
     if type(ref.get("bytes")) is not int or not 0 < ref["bytes"] <= limit or source.stat().st_size != ref["bytes"]:
@@ -95,6 +96,10 @@ def discard_export_artifact(root, ref, source_sha256):
 
 def discard_render_artifact(root, ref, source_sha256):
     _discard_artifact(root, ref, source_sha256, RENDER_ARTIFACT)
+
+
+def discard_pdf_artifact(root, ref, source_sha256):
+    _discard_artifact(root, ref, source_sha256, PDF_ARTIFACT)
 
 
 def _discard_artifact(root, ref, source_sha256, allowed):

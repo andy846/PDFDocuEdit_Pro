@@ -63,7 +63,7 @@ def test_nav_panel_outline_search_and_bookmarks(tmp_path: Path, monkeypatch) -> 
 
     from PyQt6.QtTest import QTest
     deadline = monotonic() + 5
-    while window._tasks and monotonic() < deadline:
+    while nav.outline._task is not None and monotonic() < deadline:
         QTest.qWait(10)
     assert nav.outline._tree.topLevelItemCount() == 2
 
@@ -134,6 +134,7 @@ def test_command_registry_palette_and_dialogs(tmp_path: Path, monkeypatch) -> No
     assert len(ids) == len(set(ids))
     assert "undo_history" in ids
     assert "nav_outline" in ids
+    assert {"nav_layers", "goto_page_label", "batch_redaction_review"} <= set(ids)
 
     palette = CommandPalette(window._commands, window)
     palette.show()
@@ -154,6 +155,35 @@ def test_command_registry_palette_and_dialogs(tmp_path: Path, monkeypatch) -> No
     assert "open" in enabled_ids
     palette.close()
     window.close()
+
+
+def test_repeated_page_label_prompts_for_actual_page(tmp_path, monkeypatch):
+    from PyQt6.QtTest import QTest
+
+    path = tmp_path / 'repeated-label.pdf'
+    with fitz.open() as doc:
+        for _ in range(3):
+            doc.new_page()
+        doc.set_page_labels([{'startpage': 1, 'prefix': 'A-12'}])
+        doc.save(path)
+    window, app = _window(tmp_path, monkeypatch)
+    window._load_file_sync(str(path))
+    monkeypatch.setattr(viewer_module.QInputDialog, 'getText', lambda *args: ('A-12', True))
+    def choose(_parent, _title, _label, choices, **_options):
+        assert choices == ['2', '3']
+        return '3', True
+
+    monkeypatch.setattr(viewer_module.QInputDialog, 'getItem', choose)
+    try:
+        window._goto_page_label()
+        deadline = time.monotonic() + 5
+        while window._tasks and time.monotonic() < deadline:
+            QTest.qWait(10)
+        app.processEvents()
+        assert window._page == 2
+        assert window.bottom_bar.page_box_text() == '3'
+    finally:
+        window.close()
 
 
 def test_undo_keeps_real_save_target(tmp_path: Path, monkeypatch) -> None:

@@ -1,6 +1,6 @@
 # AFP Studio Windows 開發版實測
 
-本輪只供 D 槽 `codex/afp-studio-isolated` 分支內部驗收，公開版本仍為 v3.1.3。沒有安裝包、GitHub 推送或跨工作區交接。需同時保留 D 槽 AFP repository 及其獨立 `.venv-dev`。
+開發版驗收使用 `D:\Python_Project\PDFdocuEdit_Pro` 嘅本機 `main`。需同時保留 D 槽 AFP 引擎工作區及其獨立 `.venv-dev`。
 
 ## 操作
 
@@ -13,6 +13,12 @@
 7. Cancel 可取消排隊或執行中的工作；沒有 Pause。worker 未回應時最多等待約五秒後終止該 owned worker。關閉文件／整個程式會等待其匯出與 worker 結束。
 8. **⋯ → Check again** 會用同一唯讀快照及目前 Printer Profile 重跑檢查。下方 **Preflight** 顯示 Profile、選取的外部 FormDefs、來源 SHA-256 及結果；Media 的 **FormDef** 欄顯示各頁使用的定義及來源。若原始 AFP 或 FormDef 有變，請用目前的檔案重新開啟再檢查。
 9. 同一來源與相同開檔設定會返回現有分頁。來源或 FormDef 已變更，或選用不同輸入格式、字碼或 FormDef，會另開分頁。
+
+### 文件尺寸及直接列印
+
+- AFP 分頁下方 **Page size** 顯示目前來源頁的闊 × 高（mm）。翻頁時會更新。無法判定尺寸時顯示 **Unknown**。旁邊 **AFP file** 顯示原檔大小，移到大小或分頁標籤可查閱精確 byte 數。
+- 按工具列印表機圖示、右擊選 **Direct Print AFP…**，或按 **Ctrl+P**。可選全部、目前頁、指定頁碼、印表機、紙張、縮放和份數。按 **Print** 後以 300 DPI 渲染選頁，通過完整性檢查後送到 Windows 印表機。準備及出列印工作期間可按 **Cancel print**。
+- 紙匣、單雙面及份數使用 Windows 列印設定與驅動程式。需要保留 AFP FormDef 紙張切換與補白的工作，可沿用 **PDF + Canon JDF** 和設備驗收流程。驅動程式接收工作後，介面顯示 **AFP sent to printer**。實體出紙結果須在設備核對。
 
 **Media** 的 **CALL TRAY (AFP)** 顯示來源選擇器，例如 `3 (0x03)`。**Profile Tray** 顯示現有 Printer Profile 嘅紙匣映射。兩欄可分別篩選，CALL TRAY 接受十進制或 `0x` 十六進制。**CALL TRAY details** 同時顯示本頁判讀依據同檔內紙匣定義。遇到多個適用複印子組，可按位移追查相關 `IMM`、`MCC` 同 `MMC`。頁面未能判定時，仍可查閱原始定義。Media 篩選影響畫面顯示，CSV／Excel 保留全份報表。
 

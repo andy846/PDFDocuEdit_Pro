@@ -301,7 +301,11 @@ def test_render_failures_leave_no_partial_pdf(tmp_path, font_error, limit, expec
 
 
 @pytest.mark.skipif(not PYTHON.exists(), reason="Independent AFP development runtime not provisioned")
-def test_pdf_only_worker_reports_all_unrenderable_font_pages(tmp_path):
+@pytest.mark.parametrize(("operation", "options", "finding"), [
+    ("batch_pdf_render", {"pdf_only": True}, "4 page(s) with font or text findings: 1–4"),
+    ("print_pdf_render", {"pages": [2]}, "Page 3:"),
+])
+def test_worker_reports_unrenderable_font_pages_and_leaves_no_partial_pdf(tmp_path, operation, options, finding):
     from afp.contracts import FrameDecoder, envelope
     from afp.snapshot import Snapshot
     from tests.test_afp_worker import launch
@@ -311,12 +315,12 @@ def test_pdf_only_worker_reports_all_unrenderable_font_pages(tmp_path):
     snapshot = Snapshot.create(source, tmp_path / "sessions")
     try:
         requests = [
-            envelope(snapshot.session_id, 0, snapshot.sha256, operation, payload)
-            for operation, payload in (("open", {}), ("batch_pdf_render", {"max_bytes": 1_000_000, "pdf_only": True}))
+            envelope(snapshot.session_id, 0, snapshot.sha256, command, payload)
+            for command, payload in (("open", {}), (operation, {"max_bytes": 1_000_000, **options}))
         ]
         result = FrameDecoder().feed(launch(snapshot, requests).stdout)[-1]["payload"]
         assert result["code"] == "production_render_issue"
-        assert "4 page(s) with font or text findings: 1–4" in result["message"]
+        assert finding in result["message"]
         assert not list(snapshot.directory.glob("*.pdf"))
         assert not list(snapshot.directory.glob("*.part"))
     finally:

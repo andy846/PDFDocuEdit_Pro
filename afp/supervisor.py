@@ -12,6 +12,7 @@ from .artifacts import (
     check_export_reply,
     check_render_reply,
     discard_export_artifact,
+    discard_pdf_artifact,
     discard_render_artifact,
 )
 from .contracts import (
@@ -193,6 +194,8 @@ class Session(QObject):
                             discard_export_artifact(self.snapshot.directory, ref, self.snapshot.sha256)
                         if kind == "result" and operation in RENDER_OPERATIONS:
                             discard_render_artifact(self.snapshot.directory, payload.get("artifact"), self.snapshot.sha256)
+                        if kind == "result" and operation == "print_pdf_render":
+                            discard_pdf_artifact(self.snapshot.directory, payload.get("artifact"), self.snapshot.sha256)
                         self._request = None
                         self.deadline_timer.stop()
                         self.cancel_timer.stop()
@@ -201,7 +204,7 @@ class Session(QObject):
                         self.changed.emit()
                     continue
                 if kind == "progress":
-                    if operation == "batch_pdf_render":
+                    if operation in {"batch_pdf_render", "print_pdf_render"}:
                         self.deadline_timer.start(900000)
                     fraction = float(payload.get("fraction", 0))
                     message = str(payload.get("message", ""))[:160]

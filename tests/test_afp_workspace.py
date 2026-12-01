@@ -69,6 +69,95 @@ def test_open_smb_source_uses_local_preview_snapshot(window, tmp_path, monkeypat
     assert source.read_bytes() == original
 
 
+def test_afp_shows_source_size_and_page_dimensions(window, tmp_path, monkeypatch):
+    if not PYTHON.exists():
+        pytest.skip("Independent D-drive AFP development runtime is unavailable")
+    source = tmp_path / "dimensions.afp"
+    source.write_bytes(synthetic())
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+    host.supervisor.directory = tmp_path / "sessions"
+    monkeypatch.setattr(host, "confirm_exit", lambda: True)
+    pane = host.open_path(source)
+    wait_for(lambda: pane.session.state == "failed" or "Profile Tray" in pane.page_context.text())
+    assert pane.session.state != "failed", pane.session.error
+    assert "210.0 × 297.0 mm" in pane.page_size.text()
+    assert f"{source.stat().st_size:,} bytes" in host.tabs.tabToolTip(host.tabs.indexOf(pane))
+
+
+@pytest.mark.parametrize("operation", ["selected-page", "after-preview", "cancel-queued"])
+def test_direct_print_spools_selected_afp_page_or_cancels(window, tmp_path, monkeypatch, operation):
+    import pymupdf
+    from PyQt6.QtPrintSupport import QPrinter
+    from PyQt6.QtWidgets import QDialog
+
+    from dialogs.document_dialogs import PrintOptionsDialog
+    from tests.test_afp_batch_pdf import source_afp
+
+    if not PYTHON.exists():
+        pytest.skip("Independent D-drive AFP development runtime is unavailable")
+    source = tmp_path / "direct.afp"
+    source_afp(source, count=3)
+    original = source.read_bytes()
+    output = tmp_path / "spooled.pdf"
+
+    def choose(options):
+        assert options.page_count == 3
+        options.printer.addItem("Synthetic queue")
+        options.printer.setCurrentText("Synthetic queue")
+        options.current.setChecked(True)
+        options._validate()
+        assert options.result() == QDialog.DialogCode.Accepted
+        if operation == "after-preview":
+            pane.session.request("fields", {"limit": 1})
+            assert pane.session.state == "busy"
+        return options.result()
+
+    def printer_for(details):
+        assert details["printer"] == "Synthetic queue"
+        printer = QPrinter()
+        printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+        printer.setOutputFileName(str(output))
+        printer.setResolution(72)
+        return printer
+
+    monkeypatch.setattr(PrintOptionsDialog, "exec", choose)
+    monkeypatch.setattr(window, "_create_printer", printer_for)
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+    host.supervisor.directory = tmp_path / "sessions"
+    monkeypatch.setattr(host, "confirm_exit", lambda: True)
+    pane = host.open_path(source)
+    wait_for(lambda: pane.session.state == "failed" or pane.session.state == "ready" and pane.preview.has_image)
+    assert pane.session.state == "ready", pane.session.error
+    pane.show_page(1)
+    wait_for(lambda: pane.session.state == "ready" and pane.preview.has_image)
+    action = host.actions.get("print")
+    assert action is not None and action.isEnabled()
+    assert action.shortcut() == QKeySequence("Ctrl+P")
+    if operation == "cancel-queued":
+        # Hold the AFP worker request in the queue; leave the UI cancellation path live.
+        monkeypatch.setattr(host.supervisor, "_pump", lambda: None)
+    action.trigger()
+    if operation == "cancel-queued":
+        assert pane.session.state == "queued"
+        pane.cancel_print_button.click()
+        assert host.direct_print is None
+        assert pane.session.state == "ready"
+        assert "cancelled" in pane.print_status.text()
+        assert not output.exists()
+        assert not list(pane.session.snapshot.directory.glob("*.pdf"))
+        return
+    wait_for(lambda: output.exists() and "sent to printer" in pane.print_status.text().casefold())
+    with pymupdf.open(output) as document:
+        assert document.page_count == 1
+        assert document[0].rect.width * 25.4 / 72 == pytest.approx(210, abs=.3)
+    assert not list(pane.session.snapshot.directory.glob("*.pdf"))
+    assert source.read_bytes() == original
+
+
 def test_afp_lazy_mode_and_command_isolation(window, monkeypatch):
     controller = window._mode_controller
     assert controller.afp_host is None

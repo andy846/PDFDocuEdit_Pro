@@ -103,7 +103,7 @@ class WorkspaceModeController(QObject):
             raise ValueError("AFP Studio is not enabled in this build.")
         if self.afp_host is None:
             from afp.workspace import AfpWorkspace
-            self.afp_host = AfpWorkspace(self.modes)
+            self.afp_host = AfpWorkspace(self.modes, start_print_jobs=self.window._start_print_jobs)
             self.afp_host.shortcutSettingsRequested.connect(self.window.show_preferences)
             self.afp_host.set_animations_enabled(self.modes.animations_enabled)
             self.afp_host.activityChanged.connect(lambda: self.window.command_bar.mode_switcher.set_busy("afp", self.afp_host.is_busy()))

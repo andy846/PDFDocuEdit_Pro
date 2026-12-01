@@ -10,10 +10,10 @@ from copy import copy
 from dataclasses import replace
 from pathlib import Path
 
-from .artifacts import MAX_PDF_BYTES, artifact, discard_export_artifact, pdf_artifact
+from .artifacts import MAX_PDF_BYTES, artifact, discard_export_artifact, discard_pdf_artifact, pdf_artifact
 from .contracts import (
     MAX_FRAME,
-    PDF_BATCH_OPERATIONS,
+    PDF_OPERATIONS,
     RENDER_OPERATIONS,
     SEARCH_OPERATIONS,
     TEXT_SEARCH_RESULT_LIMIT,
@@ -101,6 +101,27 @@ def _validate_profile_for_document(service, handle, profile, context):
     trial = copy(service)
     trial._opened = {handle.document_id: replace(current, document=copy(current.document))}
     trial.set_profile(handle, profile, context)
+
+
+def _render_print_selection(service, handle, path, pages, limit, context):
+    from afpstudio.engineering.inline_fonts import InlineFonts
+    from afpstudio.engineering.pdf_export import PdfExportError, export_pdf
+    from afpstudio.viewer.renderer import PageResourceCache
+
+    document = service._state(handle).document
+    if handle.diagnostic_only or document.index.page_count != document.page_count:
+        raise PdfExportError("Complete, explicitly bracketed AFP pages are required.", code="production_layout")
+    fonts = InlineFonts(document.path, document.index, context.check_cancelled)
+    resources = PageResourceCache(document.path, document.index, inline_fonts=fonts)
+    result = export_pdf(
+        document, path, pages, dpi=300, strict=True, standalone=True, max_bytes=limit,
+        render_page=lambda page: document.page_svg(page, resources=resources),
+        check_cancelled=context.check_cancelled,
+        progress=lambda progress: context.progress(progress, "Rendering selected AFP pages"),
+        diagnostic_progress=lambda progress: context.progress(progress, "Checking AFP font findings"),
+    )
+    service._state(handle)
+    return result
 
 
 def dispatch(service, handle, root, request, context, state):
@@ -220,9 +241,10 @@ def dispatch(service, handle, root, request, context, state):
         path.write_text(json.dumps(plan, ensure_ascii=True, separators=(",", ":"), allow_nan=False), encoding="utf-8")
         state["batch_pdf_plan"] = plan
         result = {"artifact": artifact(root, path, "application/json", handle.source_sha256)}
-    elif operation == "batch_pdf_render":
+    elif operation in {"batch_pdf_render", "print_pdf_render"}:
         limit = payload.get("max_bytes")
-        pdf_only = payload.get("pdf_only", False)
+        printing = operation == "print_pdf_render"
+        pdf_only = printing or payload.get("pdf_only", False)
         if type(limit) is not int or not 1 <= limit <= MAX_PDF_BYTES or type(pdf_only) is not bool:
             raise ValueError("Select a valid AFP PDF export mode and file size limit.")
         if not pdf_only and "batch_pdf_plan" not in state:
@@ -230,10 +252,12 @@ def dispatch(service, handle, root, request, context, state):
         if shutil.disk_usage(root).free < min(limit, 16 * 1024 * 1024):
             raise OSError("Insufficient space for the staged AFP PDF.")
         path = root / (request["request_id"] + ".pdf")
-        plan = state.pop("batch_pdf_plan", None)
-        if pdf_only:
-            plan = None
-        report = service.production_pdf_render(handle, path, plan, limit, context)
+        plan = None if printing else state.pop("batch_pdf_plan", None)
+        pages = payload.get("pages") if printing else None
+        if pages is None:
+            report = service.production_pdf_render(handle, path, None if pdf_only else plan, limit, context)
+        else:
+            report = _render_print_selection(service, handle, path, pages, limit, context)
         context.progress(1, "Checking rendered PDF integrity")
         result = {"artifact": pdf_artifact(root, path, handle.source_sha256, context.check_cancelled, limit),
                   "page_count": report["page_count"], "dpi": report["dpi"]}
@@ -264,7 +288,9 @@ def dispatch(service, handle, root, request, context, state):
         if type(page) is not int or handle.diagnostic_only or not 1 <= page <= handle.page_count:
             raise ValueError("Select a source page.")
         entry = service.preflight(handle, cursor=page - 1, limit=1)["pages"]
+        requested = entry[0]["requested"] if entry else {}
         result = {"page": page, "media": media_row(entry[0]) if entry else None,
+                  "page_size_mm": [requested.get("page_width_mm"), requested.get("page_height_mm")],
                   "group": service.index_page_group(handle, page, context=context)}
     elif operation == "index_tag_details":
         result = service.index_tag_details(handle, payload.get("offset"), cursor=payload.get("cursor", 0), context=context)
@@ -321,6 +347,7 @@ def run(root, session_id, source_sha256, input_stream, output_stream):
             if request["kind"] != "request":
                 raise ProtocolError("Worker accepts requests only.")
             context = Context(root, request, output_stream)
+            print_delivered = False
             try:
                 context.check_cancelled()
                 if service is None:
@@ -332,10 +359,11 @@ def run(root, session_id, source_sha256, input_stream, output_stream):
                 with contextlib.redirect_stdout(sys.stderr):
                     handle, result = dispatch(service, handle, root, request, context, state)
                 if request["operation"] in {"recheck", "media", "media_definitions", "batch_summary"} | (
-                    SEARCH_OPERATIONS | PDF_BATCH_OPERATIONS
+                    SEARCH_OPERATIONS | PDF_OPERATIONS
                 ):
                     context.check_cancelled()
                 context.send("result", result)
+                print_delivered = True
                 if request["operation"] == "close":
                     return 0
             except (Cancelled, TimeoutError) as error:
@@ -349,7 +377,7 @@ def run(root, session_id, source_sha256, input_stream, output_stream):
                     "invalid_svg": "The generated preview could not pass SVG safety validation.",
                 }
                 code = getattr(error, "code", None)
-                if request["operation"] in PDF_BATCH_OPERATIONS:
+                if request["operation"] in PDF_OPERATIONS:
                     from afpstudio.engineering.pdf_export import PdfExportError
 
                     if isinstance(error, PdfExportError):
@@ -382,6 +410,10 @@ def run(root, session_id, source_sha256, input_stream, output_stream):
                 message = messages.get(code, type(error).__name__ +
                     ": AFP operation failed; check input format, source structure and resources.")
                 context.send("error", {"code": code, "message": message})
+            finally:
+                if request["operation"] == "print_pdf_render" and not print_delivered:
+                    discard_pdf_artifact(root, {"path": request["request_id"] + ".pdf",
+                                                "source_sha256": request["source_sha256"]}, request["source_sha256"])
         return 0
     except (ValueError, OSError):
         return 2

@@ -17,22 +17,25 @@ from styles.tokens import D, S
 
 from .bookmark_panel import BookmarkPanel
 from .icons import icon
+from .layers_panel import LayersPanel
 from .motion import MotionIconButton
 from .outline_panel import OutlinePanel
 from .search_results_panel import SearchResultsPanel
 from .thumbnail_panel import ThumbnailPanel
 
-TAB_KEYS = ("thumbnails", "outline", "bookmarks")
+TAB_KEYS = ("thumbnails", "outline", "bookmarks", "layers")
 TAB_LABELS = {
     "thumbnails": "Page thumbnails",
     "outline": "Outline",
     "bookmarks": "Bookmarks",
+    "layers": "Layers",
     "search": "Search document",
 }
 TAB_ICONS = {
     "thumbnails": "files",
     "outline": "list-tree",
     "bookmarks": "bookmark",
+    "layers": "layers",
     "search": "search",
 }
 
@@ -85,8 +88,9 @@ class NavPanel(QFrame):
         self.thumbnails.closed.connect(self.closed.emit)
         self.outline = OutlinePanel()
         self.bookmarks = BookmarkPanel()
+        self.layers = LayersPanel()
         self.search = SearchResultsPanel()
-        for widget in (self.thumbnails, self.outline, self.bookmarks):
+        for widget in (self.thumbnails, self.outline, self.bookmarks, self.layers):
             self._stack.addWidget(widget)
         layout.addWidget(self._stack, 1)
 
@@ -101,6 +105,7 @@ class NavPanel(QFrame):
             "thumbnails": self.thumbnails,
             "outline": self.outline,
             "bookmarks": self.bookmarks,
+            "layers": self.layers,
             "search": self.search,
         }[key]
         self._stack.setCurrentWidget(widget)
@@ -120,11 +125,13 @@ class NavPanel(QFrame):
         self.thumbnails.load_document(doc_path, page_count, password, defer_render=defer_render)
         self.search.reset_query()
         self.outline.clear()
+        self.layers.clear()
         self.bookmarks.clear()
 
     def clear_document(self) -> None:
         self.thumbnails.clear()
         self.outline.clear()
+        self.layers.clear()
         self.bookmarks.clear()
         self.search.reset_query()
 

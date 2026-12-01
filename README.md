@@ -1,8 +1,16 @@
-# PDFDocuEdit Pro V3.21.0
+# PDFDocuEdit Pro V3.30.0
 
 > Windows 日常開發／實測固定使用 `D:\Python_Project\PDFdocuEdit_Pro` 及 `.venv-dev`；啟動請用 `scripts\launch_dev.cmd`。[開發位置、環境及回退說明](docs/DEVELOPMENT_WORKSPACE.md)。
 
 **PDF Editing & Print Production Suite** — PDF Workspace 支援 PDF 編輯，Document Designer 支援 Mail Merge、PDF 套印及可覆核的生產工作流。Windows 版加入獨立 AFP Studio。文件及客戶資料在本機處理。
+
+## v3.30.0 — PDF 檢查、批量遮蓋覆核及 AFP 直接列印
+
+- **Outline** 顯示原生目錄、實際頁碼同頁面標籤。**Go to Page Label…** 支援 `iv`、`A-12` 等精確標籤。
+- **Layers** 以獨立預覽查閱及暫時切換圖層。儲存及列印沿用原文件設定。
+- **Annotate & Edit → Redact → Batch Redaction Review…** 支援單份 PDF 多頁精確搜尋或框選。逐頁覆核後，交付經重開驗證嘅 `redacted.pdf` 同 `review.xlsx`。驗證涵蓋批准頁區內可核對嘅文字、影像同向量內容。
+- AFP Studio 顯示目前來源頁尺寸同原檔大小。按 **Ctrl+P** 開啟 **Direct Print AFP…**，由 Windows 印表機設定控制紙匣、雙面同份數。
+- Windows x64 Managed Launcher 可用 **Check for Updates** 升級。[發布說明](docs/RELEASE_NOTES_3.30.0.md)
 
 ## v3.21.0 — PyMuPDF 2.2
 

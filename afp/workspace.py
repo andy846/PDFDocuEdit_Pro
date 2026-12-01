@@ -1,10 +1,11 @@
 """Independent read-only AFP workspace, using the application's existing Qt theme."""
 import copy
 import re
+from math import isfinite
 from pathlib import Path
 
 from PyQt6 import sip
-from PyQt6.QtCore import QSignalBlocker, QStandardPaths, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QLocale, QSignalBlocker, QStandardPaths, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import (
     QComboBox,
@@ -41,6 +42,7 @@ from .artifacts import discard_export_artifact, discard_render_artifact, read_ar
 from .capture_ui import RegionCapture
 from .commands import AFP_COMMANDS, shortcut_values
 from .contracts import SEARCH_OPERATIONS
+from .direct_print import DirectPrint
 from .media_ui import MediaPanel
 from .models import Pages, Rows
 from .navigation_ui import Navigation
@@ -292,7 +294,29 @@ class DocumentPane(QWidget):
         self.status = QLabel("Preparing local AFP snapshot…")
         self.status.setContentsMargins(S.MD, 0, S.MD, S.XS)
         self.status.setWordWrap(True)
-        layout.addWidget(self.status)
+        status_row = QHBoxLayout()
+        status_row.addWidget(self.status, 1)
+        self.page_size = QLabel()
+        self.page_size.hide()
+        status_row.addWidget(self.page_size)
+        self.file_size = QLabel()
+        self.file_size.setContentsMargins(S.XS, 0, S.MD, 0)
+        self.file_size.hide()
+        status_row.addWidget(self.file_size)
+        layout.addLayout(status_row)
+        self.print_notice = QWidget()
+        self.print_notice.hide()
+        print_row = QHBoxLayout(self.print_notice)
+        print_row.setContentsMargins(0, 0, 0, 0)
+        self.print_status = QLabel()
+        self.print_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.print_status.setContentsMargins(S.MD, 0, 0, S.XS)
+        self.print_status.setWordWrap(True)
+        print_row.addWidget(self.print_status, 1)
+        self.cancel_print_button = QPushButton("Cancel print")
+        self.cancel_print_button.hide()
+        print_row.addWidget(self.cancel_print_button)
+        layout.addWidget(self.print_notice)
         session.result.connect(self._received)
         session.progress.connect(lambda fraction, message: self.status.setText(f"{message} · {fraction:.0%}"))
         session.search_progress.connect(self.search_panel.progress)
@@ -429,6 +453,8 @@ class DocumentPane(QWidget):
         self._page_context_sequence += 1
         self._page_context_loading = True
         page = self.page_index0 + 1
+        self.page_size.setText("Page size · …")
+        self.page_size.show()
         self.page_context.setText(f"Source page {page:,} · Loading page details…")
         self.pending = [(op, item) for op, item in self.pending if op != "page_context"]
         self.submit("page_context", {"page": page, "sequence": self._page_context_sequence})
@@ -439,6 +465,7 @@ class DocumentPane(QWidget):
         self._resource_sequence += 1
         if self._page_context_loading:
             self._page_context_loading = False
+            self.page_size.setText("Page size · Unknown")
             self.page_context.setText(f"Source page {self.page_index0 + 1:,} · {message}")
         if self._resource_loading:
             self._resource_loading = False
@@ -450,6 +477,11 @@ class DocumentPane(QWidget):
 
     def _show_page_context(self, data):
         group, media = data["group"], data["media"] or {}
+        width, height = data.get("page_size_mm", (None, None))
+        dimensions = (f"{width:.1f} × {height:.1f} mm"
+                      if all(type(value) in (int, float) and isfinite(value) and value > 0 for value in (width, height))
+                      else "Unknown")
+        self.page_size.setText(f"Page size · {dimensions}")
         name = group.get("group")
         if group.get("first_page") is not None:
             first, last = group["first_page"], group["last_page"]
@@ -754,6 +786,9 @@ class DocumentPane(QWidget):
         if self.session.state in {"closing", "closed"}:
             return
         source_operation = data.get("operation") if operation == "error" else operation
+        if source_operation == "print_pdf_render":
+            self._drain_pending()
+            return
         if source_operation in SEARCH_OPERATIONS:
             self._received_search(operation, source_operation, data)
             return
@@ -955,6 +990,7 @@ class DocumentPane(QWidget):
         if navigation:
             self.navigation.interrupted(message)
         else:
+            self.page_size.setText("Page size · Unknown")
             self.page_context.setText(f"Source page {self.page_index0 + 1:,} · {message}")
 
     def _received_search(self, operation, source_operation, data):
@@ -984,13 +1020,15 @@ class AfpWorkspace(QWidget):
     activityChanged = pyqtSignal()
     shortcutSettingsRequested = pyqtSignal()
 
-    def __init__(self, parent=None, *, directory=None):
+    def __init__(self, parent=None, *, directory=None, start_print_jobs=None):
         super().__init__(parent)
         self.setAccessibleName("AFP Studio workspace")
         self._active = False
         self._animations_enabled = True
         self._access_allowed = True
         self.exports = []
+        self.direct_print = None
+        self.start_print_jobs = start_print_jobs
         self.batch_dialog = None
         self.batch_pdf_dialog = None
         self.shutting_down = False
@@ -1006,6 +1044,7 @@ class AfpWorkspace(QWidget):
         layout.setSpacing(0)
         handlers = {
             "open": self.open_dialog,
+            "print": self.print_document,
             "close": lambda: self.close_tab(self.tabs.currentIndex()),
             "previous": lambda: self.move_page(-1),
             "next": lambda: self.move_page(1),
@@ -1048,7 +1087,7 @@ class AfpWorkspace(QWidget):
         self.preview_menu = QMenu(self)
         for group in (("previous", "next", "first", "last", "goto"),
                       ("zoom_in", "zoom_out", "fit_width", "fit", "actual_size"),
-                      ("find", "page_media", "preview_findings"), ("capture",)):
+                      ("find", "page_media", "preview_findings"), ("capture", "print")):
             if self.preview_menu.actions():
                 self.preview_menu.addSeparator()
             for key in group:
@@ -1063,6 +1102,7 @@ class AfpWorkspace(QWidget):
         toolbar_layout.setSpacing(S.XS)
         self.open_button = self._tool_button("open", "folder-open")
         toolbar_layout.addWidget(self.open_button)
+        toolbar_layout.addWidget(self._tool_button("print", "printer"))
         toolbar_layout.addWidget(self._tool_button("pages", "panel-left"))
         toolbar_layout.addSpacing(S.SM)
         toolbar_layout.addWidget(self._tool_button("find", "search"))
@@ -1099,7 +1139,7 @@ class AfpWorkspace(QWidget):
         self.tools_button = MotionIconButton("more", "AFP tools and export", D.ICON_MD)
         self.tools_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.tools_menu = QMenu(self.tools_button)
-        for group in (("check", "cancel", "profiles"), ("csv", "xlsx"), ("pages", "inspector", "results"),
+        for group in (("print",), ("check", "cancel", "profiles"), ("csv", "xlsx"), ("pages", "inspector", "results"),
                       ("close", "tab_next", "tab_previous")):
             if self.tools_menu.actions():
                 self.tools_menu.addSeparator()
@@ -1241,6 +1281,8 @@ class AfpWorkspace(QWidget):
         self.tabs.setCurrentWidget(pane)
         session.changed.connect(lambda: self._session_changed(pane))
         session.result.connect(lambda operation, data: self._result(pane, operation, data))
+        session.progress.connect(lambda fraction, message: self._print_progress(pane, fraction, message))
+        pane.cancel_print_button.clicked.connect(self._cancel_print)
         pane.pageChanged.connect(self.sync_actions)
         pane.panelsChanged.connect(self._sync_panels)
         pane.preview.zoomChanged.connect(lambda percent: self.bottom_bar.set_zoom_percent(percent) if self.current is pane else None)
@@ -1286,6 +1328,8 @@ class AfpWorkspace(QWidget):
         return None
 
     def _session_changed(self, pane):
+        if self.direct_print is not None and self.direct_print.pane is pane:
+            self.direct_print.session_changed()
         if pane.session.state == "failed":
             pane.report_target = None
             self._finish_profile(pane, pane.session.error)
@@ -1313,7 +1357,9 @@ class AfpWorkspace(QWidget):
             tasks = [task for task in self.exports if task.pane is pane]
             for task in tasks:
                 task.cancel()
-            if not tasks:
+            if self.direct_print is not None and self.direct_print.pane is pane:
+                self._cancel_print()
+            elif not tasks:
                 pane.session.close()
 
     def move_page(self, delta):
@@ -1334,6 +1380,9 @@ class AfpWorkspace(QWidget):
             self.current.recheck()
 
     def cancel(self):
+        if self.direct_print is not None and self.direct_print.pane is self.current:
+            self._cancel_print()
+            return
         if self.current:
             self.current.pending.clear()
             self.current.stop_preview_requests()
@@ -1371,6 +1420,7 @@ class AfpWorkspace(QWidget):
         self._access_allowed = bool(allowed)
         if not allowed:
             self._cancel_batches()
+            self._cancel_print()
             for index in range(self.tabs.count()):
                 pane = self.tabs.widget(index)
                 pane.pending.clear()
@@ -1411,6 +1461,62 @@ class AfpWorkspace(QWidget):
         except (ValueError, TypeError):
             self._cancel_profile(pane)
             raise
+
+    def _can_print(self, pane):
+        if not (pane and self.start_print_jobs and self.direct_print is None and self._active
+                and self._access_allowed and not self.shutting_down and not pane.close_requested
+                and not pane.source_changed and pane.session.state in {"ready", "queued", "busy"}):
+            return False
+        handle = pane.session.handle or {}
+        return bool(handle.get("page_count") and not handle.get("diagnostic_only"))
+
+    def print_document(self):
+        from dialogs.document_dialogs import PrintOptionsDialog
+
+        pane = self.current
+        if not self._can_print(pane):
+            return
+        options = PrintOptionsDialog(pane.session.handle["page_count"], pane.page_index0, self,
+            document_type="AFP", note=f"{pane.session.source.name}\n"
+            "Selected AFP pages are rendered at 300 DPI. Paper, tray, sides and copies are controlled "
+            "by the print settings and printer driver. AFP FormDef sheet controls are not applied.")
+        accepted = options.exec() == QDialog.DialogCode.Accepted
+        details = options.details
+        options.deleteLater()
+        if not accepted or not details or self.current is not pane or not self._can_print(pane):
+            return
+        task = self.direct_print = DirectPrint(pane, details, self.start_print_jobs, self)
+        task.finished.connect(self._print_finished)
+        pane.print_notice.show()
+        pane.cancel_print_button.setEnabled(True)
+        pane.cancel_print_button.show()
+        self.sync_actions()
+        self.activityChanged.emit()
+        task.start()
+
+    def _print_progress(self, pane, fraction, message):
+        task = self.direct_print
+        if task is not None and task.pane is pane and task.phase == "render" and not task.cancel_requested.is_set():
+            pane.print_status.setText(f"{message} · {fraction:.0%}")
+
+    def _cancel_print(self):
+        if self.direct_print is not None and not self.direct_print.cancel_requested.is_set():
+            self.direct_print.pane.cancel_print_button.setEnabled(False)
+            self.direct_print.cancel()
+
+    def _print_finished(self, task):
+        self.direct_print = None
+        pane = task.pane
+        pane.cancel_print_button.hide()
+        task.deleteLater()
+        self._close_finished_pane(pane)
+        self.sync_actions()
+        self.activityChanged.emit()
+
+    def _close_finished_pane(self, pane):
+        if (pane.close_requested and not any(other.pane is pane for other in self.exports)
+                and (self.direct_print is None or self.direct_print.pane is not pane)):
+            pane.session.close()
 
     def batch_report(self):
         if self.shutting_down or not self._access_allowed:
@@ -1481,14 +1587,21 @@ class AfpWorkspace(QWidget):
         elif not error and not pane.close_requested:
             pane.status.setText("Profile saved to the library. Apply was cancelled.")
         task.signals.deleteLater()
-        remaining = any(other.pane is pane for other in self.exports)
-        if (pane.close_requested or self.shutting_down) and not remaining:
-            pane.session.close()
+        self._close_finished_pane(pane)
         self.sync_actions()
         self.activityChanged.emit()
 
     def _result(self, pane, operation, data):
-        if operation == "report" or (operation == "profile" and "profile_artifact" in data):
+        if operation == "open":
+            size = pane.session.snapshot.size
+            pane.file_size.setText(f"AFP file · {QLocale().formattedDataSize(size)}")
+            pane.file_size.setToolTip(f"AFP file size: {size:,} bytes")
+            pane.file_size.show()
+            self.tabs.setTabToolTip(self.tabs.indexOf(pane), f"{pane.session.source.name}\nAFP file size: {size:,} bytes")
+        elif operation == "print_pdf_render" or data.get("operation") == "print_pdf_render":
+            if self.direct_print is not None and self.direct_print.pane is pane:
+                self.direct_print.receive(operation, data)
+        elif operation == "report" or (operation == "profile" and "profile_artifact" in data):
             reference = data.get("artifact" if operation == "report" else "profile_artifact")
             if not pane.close_requested:
                 if operation == "report" and pane.report_target is not None:
@@ -1580,10 +1693,13 @@ class AfpWorkspace(QWidget):
         self._sync_panels()
         enabled = {
             "open": True,
+            "print": self._can_print(pane),
             "batch_report": True,
             "batch_pdf": True,
             "close": document,
-            "cancel": document and (state in {"preparing", "queued", "busy"} or any(task.pane is pane for task in self.exports)),
+            "cancel": document and (state in {"preparing", "queued", "busy"}
+                or self.direct_print is not None and self.direct_print.pane is pane
+                or any(task.pane is pane for task in self.exports)),
             "pages": document,
             "inspector": document,
             "results": document,
@@ -1645,7 +1761,8 @@ class AfpWorkspace(QWidget):
             self._cancel_batch(dialog)
 
     def is_busy(self):
-        return self._batch_busy() or bool(self.exports) or any(session.state in {"preparing", "queued", "busy", "closing"} for session in self.supervisor.sessions)
+        return self._batch_busy() or bool(self.exports) or self.direct_print is not None or any(
+            session.state in {"preparing", "queued", "busy", "closing"} for session in self.supervisor.sessions)
 
     def confirm_exit(self):
         if not self.is_busy():
@@ -1658,4 +1775,4 @@ class AfpWorkspace(QWidget):
         self._cancel_batches()
         for index in reversed(range(self.tabs.count())):
             self.close_tab(index)
-        return not self.supervisor.sessions and not self.exports and not self._batch_busy()
+        return not self.supervisor.sessions and not self.exports and self.direct_print is None and not self._batch_busy()

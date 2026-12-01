@@ -479,6 +479,17 @@ class PdfEngine:
         return {"output_password": self._password if self._reencrypt_on_save else "",
                 "output_permissions": self._saved_permissions}
 
+    @classmethod
+    def private_snapshot(cls, data: bytes, *, output_password=None, output_permissions=None):
+        """Own an in-memory reader with the live document's derived-save policy."""
+        with DOCUMENT_LOCK:
+            engine = cls()
+            engine._doc = fitz.open(stream=data, filetype="pdf")
+            engine._password = output_password or None
+            engine._reencrypt_on_save = bool(output_password)
+            engine._saved_permissions = output_permissions
+            return engine
+
     # Compatibility accessors used by older modular callers.
     def get_document(self) -> fitz.Document | None:
         return self._doc
@@ -957,6 +968,22 @@ class PdfEngine:
     @_locked
     def get_toc(self) -> list:
         return self._require_document().get_toc()
+
+    @_locked
+    def outline_entries(self):
+        doc = self._require_document()
+        labels = {}
+        entries = []
+        for level, title, page, target in doc.get_toc(simple=False):
+            index = page - 1 if target.get("kind") == fitz.LINK_GOTO and 1 <= page <= doc.page_count else None
+            if index is not None and index not in labels:
+                labels[index] = doc[index].get_label()
+            entries.append((level, title, index, labels.get(index, "")))
+        return entries
+
+    @_locked
+    def find_page_label(self, label: str) -> list[int]:
+        return self._require_document().get_page_numbers(label) if label else []
 
     @_locked
     def get_page_labels(self) -> list[str]:

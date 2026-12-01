@@ -25,6 +25,23 @@ is a separate Windows workspace for AFP inspection and conversion. Documents
 and customer data are processed locally. The current production distribution
 supports Windows x64, with an account-enabled Apple Silicon Mac testing build (not Apple notarized).
 
+## New in v3.30.0 — PDF inspection, batch redaction and AFP printing
+
+* **View → Show Outline Panel** shows embedded destinations, physical page
+  numbers and PDF page labels. **Go to Page Label…** accepts labels such as
+  `iv` or `A-12` and asks which physical page to open if a label repeats.
+* **View → Show Layers Panel** previews layer visibility independently.
+  Print and Save use the original document settings.
+* **Annotate & Edit → Redact → Batch Redaction Review…** finds exact text or
+  accepts a drawn region across selected pages. Approve or exclude candidates
+  page by page. The tool reopens the output and checks approved page content
+  before delivering `redacted.pdf` and `review.xlsx`. Unverifiable page
+  structures stop delivery.
+* AFP Studio shows the current page dimensions in **Page size** and the source
+  file size in **AFP file**. **Direct Print AFP…** (**Ctrl+P**) renders selected
+  pages at 300 DPI for a Windows printer. Paper, tray, duplex and copy settings
+  come from the print options and printer driver.
+
 ## New in v3.21.0 — PyMuPDF 2.2
 
 * **Deep Search → Fuzzy text matching** allows one edit per text match. Results

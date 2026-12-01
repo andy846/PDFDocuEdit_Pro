@@ -25,6 +25,9 @@ class RegionView(QGraphicsView):
         pixmap = QPixmap(path)
         if pixmap.isNull():
             raise ValueError("Source preview could not be loaded. Select the page again.")
+        self.load_pixmap(pixmap, geometry)
+
+    def load_pixmap(self, pixmap, geometry):
         self.anchor = self.region_item = None
         self.loading = False
         self.scene().clear()

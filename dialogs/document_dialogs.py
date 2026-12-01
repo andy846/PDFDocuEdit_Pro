@@ -1346,11 +1346,16 @@ class DocumentInfoDialog(ToolDialog):
 
 
 class PrintOptionsDialog(ToolDialog):
-    def __init__(self, page_count: int, current_page: int, parent=None):
-        super().__init__("Print PDF", "print-options", parent)
+    def __init__(self, page_count: int, current_page: int, parent=None, *, document_type="PDF", note=""):
+        super().__init__(f"Print {document_type}", "print-options", parent)
         self.page_count = page_count
         self.current_page = current_page
         self.details: dict[str, object] | None = None
+        if note:
+            notice = QLabel(note)
+            notice.setTextFormat(Qt.TextFormat.PlainText)
+            notice.setWordWrap(True)
+            self._root.addWidget(notice)
 
         printer_group = QGroupBox("Printer")
         printer_form = QFormLayout(printer_group)

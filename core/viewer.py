@@ -575,6 +575,8 @@ class PDFViewer(QMainWindow):
                 "Show Outline Panel", None, lambda: self._show_nav_tab("outline")
             , command_id='nav_outline')
         )
+        view_menu.addAction(self._action("Go to Page Label…", None, self._goto_page_label, command_id="goto_page_label"))
+        view_menu.addAction(self._action("Show Layers Panel", None, lambda: self._show_nav_tab("layers"), command_id="nav_layers"))
         view_menu.addAction(
             self._action(
                 "Show Bookmarks Panel", None, lambda: self._show_nav_tab("bookmarks")
@@ -836,6 +838,7 @@ class PDFViewer(QMainWindow):
             self._handle_remove_annotation
         )
         self.context_panel.applyRedactionsRequested.connect(self._apply_redactions)
+        self.context_panel.batchRedactionRequested.connect(self._batch_redaction_review)
         self.context_panel.annotationSelected.connect(self._select_annotation)
         self.context_panel.exportAnnotationsRequested.connect(self._export_annotations)
         self.context_panel.importAnnotationsRequested.connect(self._import_annotations)
@@ -1119,6 +1122,7 @@ class PDFViewer(QMainWindow):
         nav.outline.jumpRequested.connect(
             lambda page, s=session: self._session_goto(s, page)
         )
+        nav.outline.labelJumpRequested.connect(lambda s=session: self._goto_page_label(s))
         nav.bookmarks.jumpRequested.connect(
             lambda page, s=session: self._session_goto(s, page)
         )
@@ -1184,19 +1188,18 @@ class PDFViewer(QMainWindow):
         self._update_page_state()
         session.nav_panel.thumbnails.set_current_page(page)
         session.nav_panel.bookmarks.set_current_page(page)
+        if session.nav_panel.layers.isVisible():
+            session.nav_panel.layers.follow(session.engine, page)
         self._refresh_annotate_list()
         if str(session.canvas.tool_mode) == "measure":
             self._show_measure_status(session, session.canvas)
 
     def _session_nav_tab_changed(self, session: DocumentSession, key: str) -> None:
-        if key == "outline" and not getattr(session, "_outline_loaded", False) and session.engine.is_loaded():
-            engine = session.engine
-            identity = (engine.document_id, engine.revision)
-            def received(toc):
-                if session in self._sessions and session.engine is engine and identity == (engine.document_id, engine.revision):
-                    session.nav_panel.outline.load_toc(toc)
-                    session._outline_loaded = True
-            self._run_task("Reading outline", engine.get_toc, on_result=received)
+        if session.engine.is_loaded():
+            if key == "outline" and session.nav_panel.outline.isVisible():
+                session.nav_panel.outline.follow(session.engine)
+            elif key == "layers" and session.nav_panel.layers.isVisible():
+                session.nav_panel.layers.follow(session.engine, session.page)
         if key != "thumbnails":
             return
 
@@ -3188,6 +3191,10 @@ class PDFViewer(QMainWindow):
             self.setWindowTitle("PDFDocuEdit Pro")
             self.command_bar.set_window_title("PDFDocuEdit Pro")
             return
+        if session.nav_panel.outline.isVisible():
+            session.nav_panel.outline.follow(session.engine)
+        if session.nav_panel.layers.isVisible():
+            session.nav_panel.layers.follow(session.engine, session.page)
         finding_set = session.analysis_panel.finding_set()
         if finding_set and finding_set.is_stale(
             session.engine.document_id, session.engine.revision
@@ -3756,6 +3763,8 @@ class PDFViewer(QMainWindow):
     def _create_printer(details: dict[str, object]) -> QPrinter:
         name = str(details.get("printer", ""))
         info = QPrinterInfo.printerInfo(name) if name else QPrinterInfo()
+        if details.get("require_printer") and info.isNull():
+            raise ValueError("The selected printer is no longer available. Choose a printer and try again.")
         printer = (
             QPrinter(info, QPrinter.PrinterMode.HighResolution)
             if not info.isNull()
@@ -3959,6 +3968,7 @@ class PDFViewer(QMainWindow):
             self.task_bar.start("Printing", cancellable=True)
             self.command_bar.set_work_status("Printing")
             controller.start()
+            return controller
         except Exception:
             self._print_controller = None
             guard.close()
@@ -4556,6 +4566,24 @@ class PDFViewer(QMainWindow):
         self._sync_modified_state()
         self._refresh_annotate_list()
 
+    def _batch_redaction_review(self) -> None:
+        from auth.guard import worker_allowed
+        from dialogs.batch_redaction_dialog import BatchRedactionDialog
+
+        session = self._session
+        if session is None or not session.engine.is_loaded() or self._tasks or self._printing or not worker_allowed():
+            return
+        engine = session.engine
+        identity = (engine.document_id, engine.revision)
+
+        def current():
+            return (not self._closing and worker_allowed() and session in self._sessions and session.engine is engine
+                    and identity == (engine.document_id, engine.revision))
+
+        dialog = BatchRedactionDialog(engine, session.page, current, self)
+        dialog.exec()
+        dialog.deleteLater()
+
     def _apply_redactions(self) -> None:
         session = self._session
         if session is None or not session.engine.is_loaded():
@@ -4899,6 +4927,34 @@ class PDFViewer(QMainWindow):
         )
 
     # --- P1: navigation panels, bookmarks and search --------------------
+    def _goto_page_label(self, session: DocumentSession | None = None) -> None:
+        session = session or self._session
+        if session is None or not session.engine.is_loaded():
+            return
+        engine = session.engine
+        identity = (engine.document_id, engine.revision)
+        def current():
+            return session is self._session and session.engine is engine and identity == (engine.document_id, engine.revision)
+        label, accepted = QInputDialog.getText(self, "Go to Page Label", "PDF page label")
+        if not accepted or not label or not current():
+            return
+
+        def navigate(matches):
+            if not current():
+                return
+            if not matches:
+                self.info_bar.show_message("No page has that PDF label.", "warning")
+                return
+            if len(matches) == 1:
+                self._session_goto(session, matches[0])
+                return
+            selected, accepted = QInputDialog.getItem(self, "Repeated Page Label", "Actual page number",
+                                                      [str(page + 1) for page in matches], editable=False)
+            if accepted and current():
+                self._session_goto(session, int(selected) - 1)
+
+        self._run_task("Finding PDF page label", engine.find_page_label, label, on_result=navigate)
+
     def _show_nav_tab(self, key: str) -> None:
         if not self.engine.is_loaded():
             self.info_bar.show_message("Open a PDF first.", "warning")
@@ -4957,8 +5013,8 @@ class PDFViewer(QMainWindow):
         if session is None:
             return
         nav = session.nav_panel
-        session._outline_loaded = False
         nav.outline.clear()
+        nav.layers.clear()
         key = self._bookmark_key(session)
         nav.bookmarks.load_bookmarks(self.settings.get_bookmarks(key) if key else [])
         nav.bookmarks.set_current_page(session.page)
@@ -5323,6 +5379,9 @@ class PDFViewer(QMainWindow):
             lambda: self._show_nav_tab("outline"),
             document,
         )
+        make("goto_page_label", "Go to Page Label…", "", "View", self._goto_page_label, document)
+        make("nav_layers", "Show Layers Panel", "", "View", lambda: self._show_nav_tab("layers"), document)
+        make("batch_redaction_review", "Batch Redaction Review…", "", "Annotate", self._batch_redaction_review, document)
         make(
             "nav_bookmarks",
             "Show Bookmarks Panel",

@@ -64,6 +64,8 @@ UI_TESTS = (
     "tests/test_organizer_blank_dialog.py",
     "tests/test_organizer_rotation_regression.py",
     "tests/test_p1_ui.py",
+    "tests/test_pdf_inspection.py",
+    "tests/test_batch_redaction.py",
     "tests/test_p2_ui.py",
     "tests/test_p3_ui.py",
     "tests/test_p4_ui.py",

@@ -5,6 +5,7 @@ from core.commands import Command, shortcut_conflict
 
 AFP_COMMANDS = (
     ("open", "Open AFP…", "Ctrl+O"),
+    ("print", "Direct Print AFP…", "Ctrl+P"),
     ("close", "Close AFP", "Ctrl+W"),
     ("previous", "Previous page", "Ctrl+Left"),
     ("next", "Next page", "Ctrl+Right"),
