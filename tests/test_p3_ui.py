@@ -280,10 +280,13 @@ def test_annotation_commands_registered(tmp_path: Path, monkeypatch) -> None:
         "note", "ink",
         "rect", "line", "arrow", "ellipse", "polygon",
         "freetext_typewriter", "freetext_box", "freetext_callout", "redact",
-        "stamp", "signature", "image", "watermark",
+        "stamp", "signature", "image", "watermark", "batch_redaction_review",
     }
-    assert all(command.shortcut for command in annotation_commands)
-    assert len({command.shortcut for command in annotation_commands}) == 20
+    review, = [command for command in annotation_commands if command.id == "batch_redaction_review"]
+    assert not review.shortcut
+    tool_shortcuts = [command.shortcut for command in annotation_commands if command is not review]
+    assert all(tool_shortcuts)
+    assert len(set(tool_shortcuts)) == 20
     assert not any(command.id.startswith("annot_") for command in window._commands)
     window.close()
 
