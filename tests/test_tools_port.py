@@ -8,6 +8,7 @@ import warnings
 from pathlib import Path
 
 import fitz
+import pytest
 from PIL import Image
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication, QLineEdit
@@ -181,7 +182,8 @@ def test_print_pdf_confirms_system_dialog_and_names_job(tmp_path, monkeypatch):
     window.close()
 
 
-def test_print_pdf_prints_directly_without_system_dialog(tmp_path, monkeypatch):
+@pytest.mark.parametrize("banner", [False, True])
+def test_print_pdf_prints_directly_without_system_dialog(tmp_path, monkeypatch, banner):
     from PyQt6.QtWidgets import QDialog
 
     window = _window(tmp_path, monkeypatch)
@@ -189,7 +191,7 @@ def test_print_pdf_prints_directly_without_system_dialog(tmp_path, monkeypatch):
     window._load_file_sync(str(source))
     details = {
         "printer": "",
-        "pages": [0],
+        "pages": [1],
         "copies": 1,
         "collate": True,
         "colour": 0,
@@ -202,6 +204,7 @@ def test_print_pdf_prints_directly_without_system_dialog(tmp_path, monkeypatch):
         "offset_x": 0.0,
         "offset_y": 0.0,
         "confirm_system_dialog": False,
+        "banner_sheet": banner,
     }
 
     class FakeOptions:
@@ -231,7 +234,10 @@ def test_print_pdf_prints_directly_without_system_dialog(tmp_path, monkeypatch):
     window.print_pdf()
     _wait_for_print(window)
     with fitz.open(tmp_path / "direct-output.pdf") as output:
-        assert output.page_count == 1
+        assert output.page_count == (2 if banner else 1)
+        if banner:
+            assert "direct.pdf" in output[0].get_text()
+            assert "Source pages 2 (1 body page per copy)" in output[0].get_text()
     assert window.command_bar.isEnabled() and window.workspace.isEnabled()
     window.close()
 

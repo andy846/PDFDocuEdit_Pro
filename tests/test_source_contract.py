@@ -78,7 +78,7 @@ def test_splash_asset_casing_matches_runtime_and_packaging() -> None:
     )
 
 
-def test_release_metadata_is_v3_30_0() -> None:
+def test_release_metadata_is_v3_31_0() -> None:
     from dialogs.readme_dialog import README_CONTENT
     from updates.protocol import version
 
@@ -90,15 +90,17 @@ def test_release_metadata_is_v3_30_0() -> None:
     assert all(label in README_CONTENT for label in ("Fuzzy text matching", "Use MuPDF native repair"))
     assert "New in v3.30.0" in README_CONTENT
     assert all(label in README_CONTENT for label in ("Go to Page Label…", "Show Layers Panel", "Batch Redaction Review…", "Direct Print AFP…"))
-    assert APP_VERSION == "3.30.0"
-    assert version(APP_VERSION) > version("3.21.0")
+    assert "New in v3.31.0" in README_CONTENT
+    assert "Add Banner Sheet" in README_CONTENT
+    assert APP_VERSION == "3.31.0"
+    assert version(APP_VERSION) > version("3.30.0")
     assert "Copyright © 2026 Andy Leung" in COPYRIGHT_NOTICE
-    assert 'version = "3.30.0"' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert '#define MyAppVersion "3.30.0"' in (
+    assert 'version = "3.31.0"' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert '#define MyAppVersion "3.31.0"' in (
         ROOT / "installer/PDFDocuEditPro.iss"
     ).read_text(encoding="utf-8")
-    assert 'VERSION = "3.30.0"' in (ROOT / "scripts/build.py").read_text(encoding="utf-8")
-    assert "filevers=(3, 30, 0, 0)" in (
+    assert 'VERSION = "3.31.0"' in (ROOT / "scripts/build.py").read_text(encoding="utf-8")
+    assert "filevers=(3, 31, 0, 0)" in (
         ROOT / "installer/PDFDocuEditPro.version.txt"
     ).read_text(encoding="utf-8")
 

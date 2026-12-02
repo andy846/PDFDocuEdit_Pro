@@ -155,7 +155,8 @@ def test_custom_paper_preserved_with_orientation_overrides(tmp_path, orientation
     assert printer.pageLayout().orientation() == expected
 
 
-def test_batch_native_orientation_overrides_automatic_for_every_file(tmp_path, monkeypatch):
+@pytest.mark.parametrize("banner", [False, True])
+def test_batch_native_orientation_overrides_automatic_for_every_file(tmp_path, monkeypatch, banner):
     import core.viewer as viewer_module
     window = window_for(tmp_path, monkeypatch)
     dialog = BatchPrintDialog(window)
@@ -169,11 +170,15 @@ def test_batch_native_orientation_overrides_automatic_for_every_file(tmp_path, m
         def exec(self):
             self.printer.setPageSize(QPageSize(QPageSize.PageSizeId.A5))
             self.printer.setPageOrientation(QPageLayout.Orientation.Landscape)
+            if banner:
+                self.printer.setCopyCount(2)
+                self.printer.setColorMode(QPrinter.ColorMode.GrayScale)
             return QDialog.DialogCode.Accepted
     monkeypatch.setattr(viewer_module, "QPrintDialog", Native)
     details = {"printer":"", "copies":1, "collate":True, "colour":0, "duplex":1,
                "dpi":72, "paper":"PDF page size", "orientation":0, "scale_mode":0,
-               "scale":100, "center":True, "offset_x":0, "offset_y":0, "confirm_system_dialog":True}
+               "scale":100, "center":True, "offset_x":0, "offset_y":0, "confirm_system_dialog":True,
+               "banner_sheet":banner}
     seen = []
     original = window._print_render_settings
     def capture(printer, choices):
@@ -185,6 +190,55 @@ def test_batch_native_orientation_overrides_automatic_for_every_file(tmp_path, m
         window._start_print_jobs(jobs, details, dialog=dialog)
         wait_for(lambda: window._print_controller is None, timeout=15)
         assert seen == [QPageLayout.Orientation.Landscape] * 2
+        if banner:
+            with fitz.open(tmp_path / "printed.pdf") as printed:
+                assert len(printed) == 4
+                first, second = printed[0].get_text(), printed[2].get_text()
+                assert all(label in first for label in ("1.pdf", "File 2 of 2", "Copy 1 of 2", "A5", "Landscape", "Grayscale")), first
+                assert "Copy 2 of 2" in second
+            assert output.copyCount() == 2
+    finally:
+        dialog.close()
+        window.close()
+
+
+def test_batch_banners_follow_configured_paper_per_file(tmp_path, monkeypatch):
+    window = window_for(tmp_path, monkeypatch)
+    dialog = BatchPrintDialog(window)
+
+    class CapturingPrinter(QPrinter):
+        def setDocName(self, name):
+            super().setDocName(name)
+            self.setOutputFileName(str(tmp_path / f"printed-{name}"))
+
+    output = CapturingPrinter()
+    output.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+    output.setResolution(72)
+    monkeypatch.setattr(window.__class__, "_create_printer", staticmethod(lambda _: output))
+    dialog.printer.addItem("Synthetic queue")
+    dialog.printer.setCurrentText("Synthetic queue")
+    dialog.duplex.setCurrentIndex(1)
+    dialog.banner_sheet.setChecked(True)
+    dialog.printRequested.connect(lambda details: window._run_batch_print(dialog, details))
+    paths = []
+    for name, size in [("portrait", fitz.paper_size("a4")), ("landscape", fitz.paper_size("a5-l"))]:
+        path = tmp_path / f"{name}.pdf"
+        with fitz.open() as document:
+            document.new_page(width=size[0], height=size[1]).insert_text((20, 30), name)
+            document.save(path)
+        paths.append(str(path))
+    dialog.add_paths(paths)
+    try:
+        dialog._validate()
+        wait_for(lambda: window._print_controller is None, timeout=15)
+        for i, (name, paper, direction) in enumerate([("portrait", "A4", "Portrait"), ("landscape", "A5", "Landscape")], 1):
+            with fitz.open(tmp_path / f"printed-{name}.pdf") as printed:
+                assert len(printed) == 2
+                text = printed[0].get_text()
+                assert all(label in text for label in (f"{name}.pdf", paper, direction, f"File {i} of 2")), text
+                assert printed[0].rect == printed[1].rect
+                with fitz.open(paths[i - 1]) as source:
+                    assert printed[0].rect == source[0].rect
     finally:
         dialog.close()
         window.close()

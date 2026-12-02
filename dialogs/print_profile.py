@@ -2,6 +2,15 @@
 
 from __future__ import annotations
 
+from PyQt6.QtWidgets import QCheckBox
+
+
+def banner_sheet_option(collate):
+    option = QCheckBox("Add Banner Sheet (one per copy)")
+    option.setToolTip("Print a job summary before each collated copy on the same paper and tray.")
+    option.toggled.connect(collate.setHidden)
+    return option
+
 
 def quality_changed(owner) -> None:
     dpi = owner.quality.currentData()
@@ -72,6 +81,7 @@ def collect_print_profile(owner) -> dict[str, object]:
         "offset_x": left - right,
         "offset_y": top - bottom,
         "confirm_system_dialog": owner.confirm_system.isChecked(),
+        "banner_sheet": owner.banner_sheet.isChecked(),
     }
 
 

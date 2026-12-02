@@ -12,6 +12,7 @@ import ui.print_controller as controller_module
 from core.printing import PrintJob, PrintRenderSettings, prepare_print_job
 from core.tasks import TaskCancelled
 from ui.print_controller import PrintController
+from ui.print_layout import effective_render_settings
 
 _app = None
 
@@ -71,7 +72,8 @@ def test_prepare_preserves_snapshot_order_and_duplicates(tmp_path):
         prepare_print_job(PrintJob(snapshot, "job", "job"), is_cancelled=cancelled.is_set)
 
 
-def test_render_worker_cancel_keeps_gui_responsive_and_does_not_spool(tmp_path, monkeypatch):
+@pytest.mark.parametrize("banner", [False, True])
+def test_render_worker_cancel_keeps_gui_responsive_and_does_not_spool(tmp_path, monkeypatch, banner):
     application = app()
     entered, release = Event(), Event()
     ticks = []
@@ -89,7 +91,8 @@ def test_render_worker_cancel_keeps_gui_responsive_and_does_not_spool(tmp_path, 
     monkeypatch.setattr(controller_module, "render_print_page", slow_render)
     seen, finished, statuses = [], [], []
     controller = PrintController([PrintJob(str(pdf(tmp_path / "source.pdf")), "job.pdf", "job")],
-                                 printer_factory(tmp_path, seen), settings)
+                                 printer_factory(tmp_path, seen), settings,
+                                 **({"banner_options": {"copies": 1}} if banner else {}))
     controller.finished.connect(lambda *value: finished.append(value))
     controller.file_finished.connect(lambda *value: statuses.append(value))
     timer.start()
@@ -111,6 +114,111 @@ def test_render_worker_cancel_keeps_gui_responsive_and_does_not_spool(tmp_path, 
         wait_for(lambda: bool(finished))
         controller.deleteLater()
         QTest.qWait(1)
+
+
+@pytest.mark.parametrize("mode, selected, expected", [
+    (QPrinter.DuplexMode.DuplexNone, (2, 0, 2), "BPPPBPPPBPPP"),
+    (QPrinter.DuplexMode.DuplexLongSide, (2, 0, 2), "B.PPP.B.PPP.B.PPP"),
+    (QPrinter.DuplexMode.DuplexShortSide, (3, 1), "B.PPB.PPB.PP"),
+])
+def test_banner_pdf_has_one_summary_per_copy(tmp_path, mode, selected, expected):
+    app()
+    source = pdf(tmp_path / "source.pdf", 4)
+    original = source.read_bytes()
+    output = tmp_path / "printed.pdf"
+
+    class VirtualPrinter(QPrinter):
+        def duplex(self):
+            return mode
+
+    printer = VirtualPrinter()
+    printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+    printer.setOutputFileName(str(output))
+    printer.setResolution(72)
+    printer.setCopyCount(3)
+    finished, progress, statuses = [], [], []
+    filename = "列印 <summary>" + ("測試" * 60 if mode == QPrinter.DuplexMode.DuplexLongSide else "") + ".pdf"
+    job = PrintJob(str(source), filename, "job", selected)
+    controller = PrintController([job], lambda *_: printer,
+                                 lambda device: effective_render_settings(device, settings(device)),
+                                 banner_options={"copies": 3})
+    controller.finished.connect(lambda *values: finished.append(values))
+    controller.progress.connect(lambda *values: progress.append(values))
+    controller.file_finished.connect(lambda *values: statuses.append(values))
+    controller.start()
+    try:
+        wait_for(lambda: bool(finished), timeout=15)
+        assert finished == [(1, 0, 0, False)], statuses
+        assert progress[1:] == [("job", side, len(expected)) for side in range(1, len(expected) + 1)]
+        assert source.read_bytes() == original
+        assert printer.copyCount() == 3
+        with fitz.open(output) as result:
+            assert len(result) == len(expected)
+            copy_number = 0
+            printed_bodies = []
+            for page, kind in zip(result, expected, strict=True):
+                contents = page.get_text()
+                if kind == "B":
+                    copy_number += 1
+                    assert "PRINT JOB SUMMARY" in contents
+                    header = contents.split("Copy", 1)[0].splitlines()[1:]
+                    assert "".join(header) == filename
+                    assert f"Copy {copy_number} of 3" in contents
+                    assert "Submitted at" in contents and str(tmp_path) not in contents
+                    assert "Source pages " + ", ".join(str(page_index + 1) for page_index in selected) in contents
+                    assert all(page.rect.contains(fitz.Rect(*block[:4])) for block in page.get_text("blocks"))
+                elif kind == "P":
+                    assert not contents and len(page.get_images()) == 1
+                    image = result.extract_image(page.get_images()[0][0])["image"]
+                    printed_bodies.append(image)
+                else:
+                    assert not contents and not page.get_images() and not page.get_drawings()
+            assert copy_number == 3
+            size = len(selected)
+            assert printed_bodies[:size] == printed_bodies[size:2 * size] == printed_bodies[2 * size:]
+            assert printed_bodies[0] != printed_bodies[1]
+    finally:
+        controller.cancel()
+        wait_for(lambda: bool(finished))
+        controller.deleteLater()
+        QTest.qWait(1)
+
+
+@pytest.mark.parametrize("failure", ["first render", "unknown duplex"])
+def test_banner_does_not_spool_when_job_cannot_start(tmp_path, monkeypatch, failure):
+    app()
+    source = pdf(tmp_path / "source.pdf")
+    create = printer_factory(tmp_path, [])
+
+    class UnknownDuplexPrinter(QPrinter):
+        def duplex(self):
+            return QPrinter.DuplexMode.DuplexAuto
+
+    def printer_for(job, prepared):
+        if failure == "first render":
+            return create(job, prepared)
+        printer = UnknownDuplexPrinter()
+        printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+        printer.setOutputFileName(str(tmp_path / "printed-source.pdf"))
+        return printer
+
+    if failure == "first render":
+        def fail_render(*_args, **_kwargs):
+            raise RuntimeError("injected first render failure")
+
+        monkeypatch.setattr(controller_module, "render_print_page", fail_render)
+    finished, statuses = [], []
+    controller = PrintController([PrintJob(str(source), source.name, "job")], printer_for, settings,
+                                 banner_options={"copies": 1})
+    controller.finished.connect(lambda *values: finished.append(values))
+    controller.file_finished.connect(lambda *values: statuses.append(values))
+    controller.start()
+    wait_for(lambda: bool(finished))
+    assert finished == [(0, 1, 0, False)]
+    assert ("first render failure" if failure == "first render" else "Two-sided") in statuses[0][2]
+    assert not (tmp_path / "printed-source.pdf").exists()
+    controller.deleteLater()
+    QTest.qWait(1)
 
 
 def test_render_failure_skips_bad_input_then_continues_next_file(tmp_path, monkeypatch):

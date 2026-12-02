@@ -21,6 +21,7 @@ class PrintJob:
     name: str
     key: str
     pages: tuple[int, ...] | None = None
+    source_pages: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True)

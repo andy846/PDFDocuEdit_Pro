@@ -2,6 +2,7 @@
 
 """GUI-owned printer lifecycle with one cancellable worker page in flight."""
 
+from datetime import datetime
 from threading import Event
 
 from PyQt6.QtCore import QObject, QThreadPool, QTimer, pyqtSignal, pyqtSlot
@@ -11,6 +12,7 @@ from PyQt6.QtPrintSupport import QPrinter
 from core.diagnostics import log_failure
 from core.printing import PrintSession, place_print_frame, prepare_print_job, render_print_page
 from core.tasks import FunctionTask, TaskCancelled
+from ui.print_banner import PrintBanner, layout_banner, paint_banner
 from ui.print_layout import PrintJobSkipped, effective_render_settings
 
 
@@ -20,12 +22,13 @@ class PrintController(QObject):
     finished = pyqtSignal(int, int, int, bool)
 
     def __init__(self, jobs, printer_factory, settings_factory, *, parent=None,
-                 thread_pool=None, should_cancel=None, confirm_layout=None):
+                 thread_pool=None, should_cancel=None, confirm_layout=None, banner_options=None):
         super().__init__(parent)
         self.jobs = tuple(jobs)
         self.printer_factory = printer_factory
         self.settings_factory = settings_factory
         self.confirm_layout = confirm_layout
+        self.banner_options = banner_options
         self.pool = thread_pool or QThreadPool.globalInstance()
         self.should_cancel = should_cancel
         self._cancel = Event()
@@ -34,6 +37,12 @@ class PrintController(QObject):
         self._kind = ""
         self._index = -1
         self._page = 0
+        self._copy = 1
+        self._sides = 0
+        self._total_sides = 0
+        self._banner = None
+        self._driver_copies = None
+        self._submitted = None
         self._prepared = None
         self._settings = None
         self._printer = None
@@ -146,6 +155,20 @@ class PrintController(QObject):
                     self._finish()
                     return
                 self._settings = self.settings_factory(self._printer)
+                self._copy = 1
+                self._sides = 0
+                self._total_sides = len(value.pages)
+                if self.banner_options is not None:
+                    self._banner = PrintBanner.for_job(
+                        self._printer, self.jobs[self._index], value, self.banner_options,
+                        self._index, len(self.jobs),
+                    )
+                    self._total_sides = self._banner.total_sides(len(value.pages))
+                    # Each copy is emitted by the application with its own summary.
+                    self._driver_copies = self._printer.copyCount()
+                    self._printer.setCopyCount(1)
+                    if self._printer.copyCount() != 1:
+                        raise ValueError("The printer could not set one driver copy for Banner Sheet.")
                 # Do not start a spool job until the first page is ready.
                 self._next_page()
             elif self._kind == "render":
@@ -191,6 +214,11 @@ class PrintController(QObject):
             self._finish()
             return
         if self._page >= len(self._prepared.pages):
+            if self._banner is not None and self._copy < self._banner.copies:
+                self._copy += 1
+                self._page = 0
+                self._submit("render", render_print_page, self._prepared, self._page, self._settings)
+                return
             try:
                 self._end_painter()
             except Exception as exc:
@@ -204,6 +232,15 @@ class PrintController(QObject):
         self._submit("render", render_print_page, self._prepared, self._page, self._settings)
 
     def _begin_frame(self, frame):
+        if self._banner is not None and self._page == 0:
+            self._write_banner()
+        self._begin_side()
+        # A worker scales the retained raw frame; it never touches QPrinter.
+        self._submit("place", place_print_frame, frame, self._settings)
+
+    def _begin_side(self):
+        if self._cancelled():
+            raise TaskCancelled
         if self._painter is None:
             self._painter = QPainter(self._printer)
             if not self._painter.isActive():
@@ -215,15 +252,42 @@ class PrintController(QObject):
             self.confirm_layout(self._printer, self._settings, final)
         if self._cancelled():
             raise TaskCancelled
+        if self._banner is not None and self._printer.duplex() != self._banner.mode:
+            raise ValueError("The printer changed the one- or two-sided setting for Banner Sheet.")
         self._settings = final
-        # A worker scales the retained raw frame; it never touches QPrinter.
-        self._submit("place", place_print_frame, frame, final)
+
+    def _write_banner(self):
+        job = self.jobs[self._index]
+        pages = len(self._prepared.pages)
+        if self._copy == 1:
+            document = self._banner.document(
+                job, self._printer, self._settings, self._copy, pages, datetime.now().astimezone(),
+            )
+            layout_banner(document, self._settings)
+        elif self._banner.duplex and pages % 2:
+            self._blank_side()
+        self._begin_side()
+        if self._copy == 1:
+            self._submitted = datetime.now().astimezone()
+        document = self._banner.document(job, self._printer, self._settings, self._copy, pages, self._submitted)
+        paint_banner(self._painter, document, self._settings)
+        self._record_side()
+        if self._banner.duplex:
+            self._blank_side()
+
+    def _blank_side(self):
+        self._begin_side()
+        self._record_side()
+
+    def _record_side(self):
+        self._sides += 1
+        self.progress.emit(self.jobs[self._index].key, self._sides, self._total_sides)
 
     def _paint(self, rendered):
         image, x, y = rendered
         self._painter.drawImage(x, y, image)
         self._page += 1
-        self.progress.emit(self.jobs[self._index].key, self._page, len(self._prepared.pages))
+        self._record_side()
         QTimer.singleShot(0, self._next_page)
 
     def _end_painter(self, abort=False):
@@ -236,6 +300,10 @@ class PrintController(QObject):
 
     def _release_job(self):
         self._job_active = False
+        if self._driver_copies is not None:
+            self._printer.setCopyCount(self._driver_copies)
+            self._driver_copies = None
+        self._banner = self._submitted = None
         self._prepared = self._settings = self._printer = None
 
     def _close_document(self):

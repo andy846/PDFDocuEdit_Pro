@@ -25,6 +25,14 @@ is a separate Windows workspace for AFP inspection and conversion. Documents
 and customer data are processed locally. The current production distribution
 supports Windows x64, with an account-enabled Apple Silicon Mac testing build (not Apple notarized).
 
+## New in v3.31.0 — Print Banner Sheet
+
+* In **Print PDF**, **Batch Print** or **Direct Print AFP…**, select **Add Banner
+  Sheet** to print a job summary before each copy. The summary includes the
+  original filename, submission time, selected source pages and print settings.
+* The banner uses the body paper and tray. With duplex printing, its back stays
+  blank and the first body page begins on the front of the next sheet.
+
 ## New in v3.30.0 — PDF inspection, batch redaction and AFP printing
 
 * **View → Show Outline Panel** shows embedded destinations, physical page
@@ -627,6 +635,13 @@ production workflows.
 * **PDF to Word:** Convert the open PDF into an editable `.docx`.
 * **Batch Print:** Print multiple PDFs with printer, paper, orientation,
   margins, copies and duplex settings.
+* **Add Banner Sheet:** In **Print PDF**, **Batch Print** or **Direct Print AFP**,
+  tick this option to print a summary before each collated copy. The summary
+  shows the file name, submission time, source pages and final print settings.
+  It uses the body paper and tray. With duplex, the banner back stays blank
+  and the first body page starts on a fresh sheet. Choose an explicit **Two-sided**
+  setting if the driver cannot report its default. Use one page per side and
+  keep blank sides enabled in the printer driver for this layout.
 * **Print paper safety:** Single and Batch Print distinguish PDF size from output
   paper. Unsupported or uncertain paper requires confirmation; identical batch
   cases can share a temporary choice. **Printer settings** preserves the driver's

@@ -62,7 +62,13 @@ from core.pdf_engine import DOCUMENT_LOCK, PagePlanEntry, parse_page_range
 
 from .base import SortableTableWidget, ToolDialog
 from .organizer_tools import BlankPagesDialog, CropDialog, InterleaveDialog, SplitPlanDialog, run_job
-from .print_profile import collect_print_profile, quality_changed, restore_print_profile, selected_quality_dpi
+from .print_profile import (
+    banner_sheet_option,
+    collect_print_profile,
+    quality_changed,
+    restore_print_profile,
+    selected_quality_dpi,
+)
 
 
 def _fitz_pixmap_image(pixmap: fitz.Pixmap) -> QImage:
@@ -1371,6 +1377,7 @@ class PrintOptionsDialog(ToolDialog):
         self.copies.setRange(1, 999)
         self.collate = QCheckBox("Collate multiple copies")
         self.collate.setChecked(True)
+        self.banner_sheet = banner_sheet_option(self.collate)
         self.colour = QComboBox()
         self.colour.addItems(["Colour", "Grayscale"])
         self.duplex = QComboBox()
@@ -1398,6 +1405,7 @@ class PrintOptionsDialog(ToolDialog):
         printer_form.addRow("Printer", self.printer)
         printer_form.addRow("Copies", self.copies)
         printer_form.addRow("", self.collate)
+        printer_form.addRow("", self.banner_sheet)
         printer_form.addRow("Output", self.colour)
         printer_form.addRow("Two-sided", self.duplex)
         printer_form.addRow("Print quality", self.quality)

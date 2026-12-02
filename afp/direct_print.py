@@ -34,11 +34,12 @@ class DirectPrint(QObject):
         self.phase = "render"
         self.pane.print_status.setText("Preparing AFP pages for printing…")
         count = self.session.handle["page_count"]
-        pages = self.details.pop("pages")
-        self.expected = len(pages)
+        self.source_pages = tuple(self.details.pop("pages"))
+        self.expected = len(self.source_pages)
+        all_pages = self.expected == count and all(i == page for i, page in enumerate(self.source_pages))
         try:
             self.session.request("print_pdf_render", {"max_bytes": MAX_PDF_BYTES,
-                                                     "pages": None if len(pages) == count else pages})
+                                                     "pages": None if all_pages else list(self.source_pages)})
         except (ValueError, OSError) as error:
             self.finish(str(error))
 
@@ -79,7 +80,9 @@ class DirectPrint(QObject):
             return
         self.phase = "spool"
         try:
-            self.controller = self.start_jobs([PrintJob(str(path), self.source, self.source)], self.details)
+            self.controller = self.start_jobs(
+                [PrintJob(str(path), self.source, self.source, source_pages=self.source_pages)], self.details,
+            )
             if self.controller is None:
                 raise ValueError("Another print or PDF operation is running. Try again when it finishes.")
         except (ValueError, OSError, RuntimeError) as cause:
@@ -92,7 +95,8 @@ class DirectPrint(QObject):
 
     def progress(self, _key, page, total):
         if total and not self.cancel_requested.is_set():
-            self.pane.print_status.setText(f"Sending AFP pages to printer · {page:,} / {total:,}")
+            unit = "sides" if self.details.get("banner_sheet") else "pages"
+            self.pane.print_status.setText(f"Sending AFP {unit} to printer · {page:,} / {total:,}")
 
     def _file_finished(self, _key, status, message):
         if status in {"failed", "skipped"}:

@@ -236,6 +236,25 @@ def test_print_options_requires_a_printer(tmp_path: Path) -> None:
     app.processEvents()
 
 
+def test_banner_sheet_is_opt_in_in_single_batch_and_afp_dialogs(tmp_path: Path) -> None:
+    from dialogs.batch_print_dialog import BatchPrintDialog
+    from dialogs.print_profile import collect_print_profile
+
+    app = QApplication.instance() or QApplication(["pdfdocuedit-banner-test"])
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path))
+    for dialog in (PrintOptionsDialog(3, 0), BatchPrintDialog(), PrintOptionsDialog(3, 0, document_type="AFP")):
+        assert not dialog.banner_sheet.isChecked()
+        assert not collect_print_profile(dialog)["banner_sheet"]
+        dialog.collate.setChecked(False)
+        dialog.banner_sheet.setChecked(True)
+        assert dialog.collate.isHidden()
+        assert collect_print_profile(dialog)["banner_sheet"]
+        dialog.banner_sheet.setChecked(False)
+        assert not dialog.collate.isHidden() and not dialog.collate.isChecked()
+        dialog.close()
+    app.processEvents()
+
+
 def test_print_dialogs_prefill_offsets_from_preferences(tmp_path: Path) -> None:
     from PyQt6.QtWidgets import QWidget
 

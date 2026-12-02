@@ -86,7 +86,7 @@ def test_afp_shows_source_size_and_page_dimensions(window, tmp_path, monkeypatch
     assert f"{source.stat().st_size:,} bytes" in host.tabs.tabToolTip(host.tabs.indexOf(pane))
 
 
-@pytest.mark.parametrize("operation", ["selected-page", "after-preview", "cancel-queued"])
+@pytest.mark.parametrize("operation", ["selected-page", "after-preview", "cancel-queued", "banner"])
 def test_direct_print_spools_selected_afp_page_or_cancels(window, tmp_path, monkeypatch, operation):
     import pymupdf
     from PyQt6.QtPrintSupport import QPrinter
@@ -107,6 +107,7 @@ def test_direct_print_spools_selected_afp_page_or_cancels(window, tmp_path, monk
         options.printer.addItem("Synthetic queue")
         options.printer.setCurrentText("Synthetic queue")
         options.current.setChecked(True)
+        options.banner_sheet.setChecked(operation == "banner")
         options._validate()
         assert options.result() == QDialog.DialogCode.Accepted
         if operation == "after-preview":
@@ -152,8 +153,12 @@ def test_direct_print_spools_selected_afp_page_or_cancels(window, tmp_path, monk
         return
     wait_for(lambda: output.exists() and "sent to printer" in pane.print_status.text().casefold())
     with pymupdf.open(output) as document:
-        assert document.page_count == 1
+        assert document.page_count == (2 if operation == "banner" else 1)
         assert document[0].rect.width * 25.4 / 72 == pytest.approx(210, abs=.3)
+        if operation == "banner":
+            summary = document[0].get_text()
+            assert "direct.afp" in summary
+            assert "Source pages 2 (1 body page per copy)" in summary
     assert not list(pane.session.snapshot.directory.glob("*.pdf"))
     assert source.read_bytes() == original
 

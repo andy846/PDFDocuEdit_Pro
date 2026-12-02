@@ -39,7 +39,13 @@ from core.diagnostics import log_failure
 
 from .base import ToolDialog
 from .batch_tools import PdfFileTable
-from .print_profile import collect_print_profile, printer_profile, quality_changed, restore_print_profile
+from .print_profile import (
+    banner_sheet_option,
+    collect_print_profile,
+    printer_profile,
+    quality_changed,
+    restore_print_profile,
+)
 
 
 class BatchPrintDialog(ToolDialog):
@@ -137,6 +143,7 @@ class BatchPrintDialog(ToolDialog):
         self.copies.setRange(1, 999)
         self.collate = QCheckBox("Collate multiple copies")
         self.collate.setChecked(True)
+        self.banner_sheet = banner_sheet_option(self.collate)
         self.colour = QComboBox()
         self.colour.addItems(["Colour", "Grayscale"])
         self.duplex = QComboBox()
@@ -168,6 +175,7 @@ class BatchPrintDialog(ToolDialog):
         printer_form.addRow("", preferences)
         printer_form.addRow("Copies", self.copies)
         printer_form.addRow("", self.collate)
+        printer_form.addRow("", self.banner_sheet)
         printer_form.addRow("Output", self.colour)
         printer_form.addRow("Two-sided", self.duplex)
         printer_form.addRow("Print quality", self.quality)

@@ -3745,15 +3745,15 @@ class PDFViewer(QMainWindow):
         details = options.details
         self.settings.set_print_profile(details)
         printer = self._create_printer(details)
+        name = self._session.document_name if details.get("banner_sheet") else Path(doc.name).name
         # Name the print job after the document (visible in the print queue),
         # matching the legacy version.
-        printer.setDocName(Path(doc.name).name)
+        printer.setDocName(name)
         try:
             with DOCUMENT_LOCK:
                 snapshot = doc.tobytes()
             self._start_print_jobs(
-                [PrintJob(snapshot, Path(doc.name).name, Path(doc.name).name,
-                          tuple(details["pages"]))], details, printer=printer,
+                [PrintJob(snapshot, name, name, tuple(details["pages"]))], details, printer=printer,
             )
         except Exception as exc:
             log_failure('viewer.print_pdf: fallback after failure', 10)
@@ -3843,6 +3843,8 @@ class PDFViewer(QMainWindow):
         if self._printing or self._tasks:
             return
         details = dict(details)
+        banner_enabled = bool(details.get("banner_sheet"))
+        details["banner_batch"] = dialog is not None
         guard = ExitStack()
         guard.enter_context(self._suspend_print_actions())
         from ui.print_layout import PrintLayoutPolicy
@@ -3906,7 +3908,8 @@ class PDFViewer(QMainWindow):
             return result
 
         def progress(key, current, total):
-            message = (f"Printing {Path(key).name}: page {current} of {total}"
+            unit = "side" if banner_enabled else "page"
+            message = (f"Printing {Path(key).name}: {unit} {current} of {total}"
                        if total else f"Preparing {Path(key).name}…")
             self.task_bar.update_progress(current, total, message)
             self.bottom_bar.set_status(message)
@@ -3956,6 +3959,7 @@ class PDFViewer(QMainWindow):
                 parent=self, thread_pool=self._thread_pool,
                 should_cancel=dialog.cancel_requested if dialog is not None else None,
                 confirm_layout=layout_policy.confirm_effective,
+                banner_options=details if banner_enabled else None,
             )
             self._print_controller = controller
             controller.progress.connect(progress)
