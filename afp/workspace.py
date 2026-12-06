@@ -1020,15 +1020,17 @@ class AfpWorkspace(QWidget):
     activityChanged = pyqtSignal()
     shortcutSettingsRequested = pyqtSignal()
 
-    def __init__(self, parent=None, *, directory=None, start_print_jobs=None):
+    def __init__(self, parent=None, *, directory=None, start_print_jobs=None, print_preferences=None):
         super().__init__(parent)
         self.setAccessibleName("AFP Studio workspace")
+        self.setAcceptDrops(True)
         self._active = False
         self._animations_enabled = True
         self._access_allowed = True
         self.exports = []
         self.direct_print = None
         self.start_print_jobs = start_print_jobs
+        self._print_preferences = print_preferences
         self.batch_dialog = None
         self.batch_pdf_dialog = None
         self.shutting_down = False
@@ -1151,7 +1153,7 @@ class AfpWorkspace(QWidget):
         toolbar_layout.addWidget(self.tools_button)
         layout.addWidget(self.toolbar)
 
-        self.empty = QLabel("Open an AFP document to preview its pages and check production details.")
+        self.empty = QLabel("Open an AFP document or drop AFP files here.")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty.setWordWrap(True)
         layout.addWidget(self.empty, 1)
@@ -1225,6 +1227,32 @@ class AfpWorkspace(QWidget):
             button = self.tabs.widget(index).tab_close_button
             if button is not None:
                 yield button
+
+    def _dropped_afp_paths(self, event):
+        if (not self._active or not self._access_allowed or self.shutting_down
+                or not event.possibleActions() & Qt.DropAction.CopyAction):
+            return []
+        paths = (url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile())
+        return [path for path in paths if path.casefold().endswith(".afp")]
+
+    def dragEnterEvent(self, event):
+        if self._dropped_afp_paths(event):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    dragMoveEvent = dragEnterEvent
+
+    def dropEvent(self, event):
+        paths = self._dropped_afp_paths(event)
+        if not paths:
+            event.ignore()
+            return
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        for path in dict.fromkeys(paths):
+            self.open_path(path)
 
     def open_dialog(self):
         path, _ = QFileDialog.getOpenFileName(self, "Open AFP document", "", "AFP documents (*.afp *.AFP);;All files (*)")
@@ -1480,11 +1508,15 @@ class AfpWorkspace(QWidget):
             document_type="AFP", note=f"{pane.session.source.name}\n"
             "Selected AFP pages are rendered at 300 DPI. Paper, tray, sides and copies are controlled "
             "by the print settings and printer driver. AFP FormDef sheet controls are not applied.")
+        if self._print_preferences is not None:
+            options.banner_sheet.setChecked(self._print_preferences.get_print_profile()["banner_sheet"])
         accepted = options.exec() == QDialog.DialogCode.Accepted
         details = options.details
         options.deleteLater()
         if not accepted or not details or self.current is not pane or not self._can_print(pane):
             return
+        if self._print_preferences is not None:
+            self._print_preferences.set_print_banner_sheet(details["banner_sheet"])
         task = self.direct_print = DirectPrint(pane, details, self.start_print_jobs, self)
         task.finished.connect(self._print_finished)
         pane.print_notice.show()

@@ -25,6 +25,15 @@ is a separate Windows workspace for AFP inspection and conversion. Documents
 and customer data are processed locally. The current production distribution
 supports Windows x64, with an account-enabled Apple Silicon Mac testing build (not Apple notarized).
 
+## New in v3.32.0 — AFP rendering and print banners
+
+- Drop AFP files from Windows File Explorer into AFP Studio to open them.
+- AFP preview and PDF conversion support more embedded images and fonts and
+  preserve page-overlay order. Preview Findings identifies unmapped characters.
+- Print PDF, Batch Print and Direct Print AFP share the banner choice saved
+  when you press Print. The updated banner shows the filename and job details
+  in a monochrome layout, with stacked labels on narrow stock.
+
 ## New in v3.31.0 — Print Banner Sheet
 
 * In **Print PDF**, **Batch Print** or **Direct Print AFP…**, select **Add Banner
@@ -638,6 +647,7 @@ production workflows.
 * **Add Banner Sheet:** In **Print PDF**, **Batch Print** or **Direct Print AFP**,
   tick this option to print a summary before each collated copy. The summary
   shows the file name, submission time, source pages and final print settings.
+  Pressing **Print** saves the current choice for all three print tools.
   It uses the body paper and tray. With duplex, the banner back stays blank
   and the first body page starts on a fresh sheet. Choose an explicit **Two-sided**
   setting if the driver cannot report its default. Use one page per side and

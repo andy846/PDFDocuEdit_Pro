@@ -231,6 +231,7 @@ def test_batch_banners_follow_configured_paper_per_file(tmp_path, monkeypatch):
     try:
         dialog._validate()
         wait_for(lambda: window._print_controller is None, timeout=15)
+        assert window.settings.get_print_profile()["banner_sheet"] is True
         for i, (name, paper, direction) in enumerate([("portrait", "A4", "Portrait"), ("landscape", "A5", "Landscape")], 1):
             with fitz.open(tmp_path / f"printed-{name}.pdf") as printed:
                 assert len(printed) == 2

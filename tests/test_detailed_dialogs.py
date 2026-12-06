@@ -255,6 +255,42 @@ def test_banner_sheet_is_opt_in_in_single_batch_and_afp_dialogs(tmp_path: Path) 
     app.processEvents()
 
 
+def test_banner_sheet_round_trips_between_print_dialogs(tmp_path: Path) -> None:
+    from PyQt6.QtWidgets import QWidget
+
+    from core.settings import SettingsManager
+
+    app = QApplication.instance() or QApplication(["pdfdocuedit-banner-preferences-test"])
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path))
+    parent = QWidget()
+    path = tmp_path / "print-settings.json"
+    parent.settings = SettingsManager(path)
+    parent.settings.set_print_profile({"banner_sheet": True, "collate": False})
+    parent.settings = SettingsManager(path)
+    batch = BatchPrintDialog(parent)
+    assert batch.banner_sheet.isChecked() and batch.collate.isHidden()
+    batch.banner_sheet.setChecked(False)
+    assert not batch.collate.isHidden() and not batch.collate.isChecked()
+    batch.reject()
+    assert SettingsManager(path).get_print_profile()["banner_sheet"] is True
+
+    batch = BatchPrintDialog(parent)
+    batch.add_paths([str(make_pdf(tmp_path / "batch.pdf"))])
+    batch.printer.addItem("Synthetic queue")
+    batch.printer.setCurrentText("Synthetic queue")
+    batch.banner_sheet.setChecked(False)
+    batch.printRequested.connect(parent.settings.set_print_profile)
+    batch._validate()
+    assert batch.details is not None
+    parent.settings = SettingsManager(path)
+    single = PrintOptionsDialog(3, 0, parent)
+    assert not single.banner_sheet.isChecked()
+    single.close()
+    batch.close()
+    parent.deleteLater()
+    app.processEvents()
+
+
 def test_print_dialogs_prefill_offsets_from_preferences(tmp_path: Path) -> None:
     from PyQt6.QtWidgets import QWidget
 

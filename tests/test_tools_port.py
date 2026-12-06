@@ -187,6 +187,7 @@ def test_print_pdf_prints_directly_without_system_dialog(tmp_path, monkeypatch, 
     from PyQt6.QtWidgets import QDialog
 
     window = _window(tmp_path, monkeypatch)
+    window.settings.set_print_banner_sheet(not banner)
     source = make_pdf(tmp_path / "direct.pdf")
     window._load_file_sync(str(source))
     details = {
@@ -233,11 +234,12 @@ def test_print_pdf_prints_directly_without_system_dialog(tmp_path, monkeypatch, 
     monkeypatch.setattr(window, "_create_printer", create)
     window.print_pdf()
     _wait_for_print(window)
+    assert window.settings.get_print_profile()["banner_sheet"] is banner
     with fitz.open(tmp_path / "direct-output.pdf") as output:
         assert output.page_count == (2 if banner else 1)
         if banner:
             assert "direct.pdf" in output[0].get_text()
-            assert "Source pages 2 (1 body page per copy)" in output[0].get_text()
+            assert "Source pages 2 (1 body page per copy)" in " ".join(output[0].get_text().split())
     assert window.command_bar.isEnabled() and window.workspace.isEnabled()
     window.close()
 

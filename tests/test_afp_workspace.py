@@ -5,8 +5,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from PyQt6.QtCore import QPointF, Qt
-from PyQt6.QtGui import QContextMenuEvent, QKeySequence
+from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+from PyQt6.QtGui import QContextMenuEvent, QDragEnterEvent, QDragMoveEvent, QDropEvent, QKeySequence
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox, QTabBar
 
@@ -21,6 +21,91 @@ from ui.workspace_modes import WorkspaceMode
 app = shared.app
 window = shared.window
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows AFP development workspace")
+
+
+def _drop_urls(target, urls, actions=Qt.DropAction.CopyAction | Qt.DropAction.MoveAction):
+    mime = QMimeData()
+    mime.setUrls(urls)
+    args = (actions, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier)
+    enter = QDragEnterEvent(QPoint(5, 5), *args)
+    QApplication.sendEvent(target, enter)
+    drop = QDropEvent(QPointF(5, 5), *args)
+    if enter.isAccepted():
+        move = QDragMoveEvent(QPoint(5, 5), *args)
+        QApplication.sendEvent(target, move)
+        assert move.isAccepted()
+        QApplication.sendEvent(target, drop)
+    return enter, drop
+
+
+def test_drop_afp_on_empty_workspace_and_existing_preview(window, tmp_path, monkeypatch):
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+    host.supervisor.directory = tmp_path / "sessions"
+    monkeypatch.setattr(host, "confirm_exit", lambda: True)
+    queued = []
+    monkeypatch.setattr(host.supervisor, "_prepare", queued.append)
+    first = tmp_path / "測試 1.AFP"
+    first.write_bytes(synthetic())
+    remote = Path(r"\\server\share\second.afp")
+    urls = [QUrl.fromLocalFile(str(first)), QUrl.fromLocalFile(str(remote)),
+            QUrl.fromLocalFile(str(tmp_path / "ignore.pdf")), QUrl("https://invalid.test/example.afp")]
+    enter, drop = _drop_urls(host.empty, urls)
+    assert enter.isAccepted() and drop.isAccepted()
+    assert drop.dropAction() == Qt.DropAction.CopyAction
+    assert [session.source for session in queued] == [first, remote]
+    assert host.tabs.count() == 2
+    assert controller.modes.mode == WorkspaceMode.AFP
+
+    preview = host.current.preview.viewport()
+    enter, drop = _drop_urls(preview, [urls[0]])
+    assert enter.isAccepted() and drop.isAccepted()
+    assert host.tabs.count() == 2 and len(queued) == 2
+    assert host.current.session.source == first
+    assert first.read_bytes() == synthetic()
+
+
+@pytest.mark.skipif(not PYTHON.exists(), reason="Independent AFP development runtime not provisioned")
+def test_dropped_afp_renders_through_the_native_worker(window, tmp_path, monkeypatch):
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+    host.supervisor.directory = tmp_path / "sessions"
+    monkeypatch.setattr(host, "confirm_exit", lambda: True)
+    source = tmp_path / "drop preview.afp"
+    source.write_bytes(synthetic())
+
+    _, drop = _drop_urls(host.empty, [QUrl.fromLocalFile(str(source))])
+    assert drop.isAccepted()
+    pane = host.current
+    wait_for(lambda: pane.session.state == "failed" or (pane.session.state == "ready" and pane.preview.has_image))
+    assert pane.session.state == "ready", pane.session.error
+    assert pane.session.handle["page_count"] == 1
+
+
+@pytest.mark.parametrize("reason", ["move-only", "web", "signed-out", "inactive", "closing"])
+def test_ineligible_afp_drop_does_not_open_file(window, tmp_path, monkeypatch, reason):
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+    url = QUrl.fromLocalFile(str(tmp_path / "sample.afp"))
+    actions = Qt.DropAction.CopyAction
+    if reason == "move-only":
+        actions = Qt.DropAction.MoveAction
+    elif reason == "web":
+        url = QUrl("https://invalid.test/sample.afp")
+    elif reason == "signed-out":
+        host.set_access(False)
+    elif reason == "inactive":
+        host.set_active(False)
+    elif reason == "closing":
+        monkeypatch.setattr(host, "shutting_down", True)
+    opened = []
+    monkeypatch.setattr(host, "open_path", opened.append)
+    enter, drop = _drop_urls(host, [url], actions)
+    assert not enter.isAccepted() and not drop.isAccepted()
+    assert not opened
 
 
 def test_open_unc_path_queues_preparation_without_probing_share_on_ui_thread(window, monkeypatch):
@@ -86,7 +171,7 @@ def test_afp_shows_source_size_and_page_dimensions(window, tmp_path, monkeypatch
     assert f"{source.stat().st_size:,} bytes" in host.tabs.tabToolTip(host.tabs.indexOf(pane))
 
 
-@pytest.mark.parametrize("operation", ["selected-page", "after-preview", "cancel-queued", "banner"])
+@pytest.mark.parametrize("operation", ["selected-page", "after-preview", "cancel-queued", "banner", "cancel-dialog"])
 def test_direct_print_spools_selected_afp_page_or_cancels(window, tmp_path, monkeypatch, operation):
     import pymupdf
     from PyQt6.QtPrintSupport import QPrinter
@@ -101,9 +186,20 @@ def test_direct_print_spools_selected_afp_page_or_cancels(window, tmp_path, monk
     source_afp(source, count=3)
     original = source.read_bytes()
     output = tmp_path / "spooled.pdf"
+    prior_banner = operation != "banner"
+    window.settings.set_print_profile({"banner_sheet": prior_banner, "copies": 4, "page_mode": "custom",
+                                       "page_range": "5-8", "offset_left": 2.5})
+    previous_profile = window.settings.get_print_profile()
+    previous_offsets = window.settings.get_print_offsets()
 
     def choose(options):
         assert options.page_count == 3
+        assert options.banner_sheet.isChecked() == prior_banner
+        assert options.copies.value() == 1 and options.all_pages.isChecked()
+        if operation == "cancel-dialog":
+            options.banner_sheet.setChecked(not prior_banner)
+            options.reject()
+            return options.result()
         options.printer.addItem("Synthetic queue")
         options.printer.setCurrentText("Synthetic queue")
         options.current.setChecked(True)
@@ -142,6 +238,12 @@ def test_direct_print_spools_selected_afp_page_or_cancels(window, tmp_path, monk
         # Hold the AFP worker request in the queue; leave the UI cancellation path live.
         monkeypatch.setattr(host.supervisor, "_pump", lambda: None)
     action.trigger()
+    if operation == "cancel-dialog":
+        assert host.direct_print is None and not output.exists()
+        assert window.settings.get_print_profile() == previous_profile
+        return
+    assert window.settings.get_print_profile() == {**previous_profile, "banner_sheet": operation == "banner"}
+    assert window.settings.get_print_offsets() == previous_offsets
     if operation == "cancel-queued":
         assert pane.session.state == "queued"
         pane.cancel_print_button.click()
@@ -158,7 +260,7 @@ def test_direct_print_spools_selected_afp_page_or_cancels(window, tmp_path, monk
         if operation == "banner":
             summary = document[0].get_text()
             assert "direct.afp" in summary
-            assert "Source pages 2 (1 body page per copy)" in summary
+            assert "Source pages 2 (1 body page per copy)" in " ".join(summary.split())
     assert not list(pane.session.snapshot.directory.glob("*.pdf"))
     assert source.read_bytes() == original
 

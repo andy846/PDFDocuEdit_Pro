@@ -387,6 +387,7 @@ def run(root, session_id, source_sha256, input_stream, output_stream):
                                      next(iter(issues), {}).get("code"))
                         issue = issue if issue and issue.isascii() and issue.replace("_", "").isalnum() else ""
                         message = {
+                            "CID_GLYPH_NOT_MAPPED": "The embedded AFP font has no glyph mapping for a source character. Use Preview findings to identify the code point.",
                             "GLYPH_NOT_RENDERED": "An AFP character shape could not be drawn. Check the source font resources.",
                             "TEXT_NOT_FULLY_RENDERED": "Some AFP text could not be decoded. Check the source font and code-page resources.",
                             "TRUETYPE_FONT_NOT_VERIFIED": "The source TrueType font cannot be verified for PDF output. Use Preview findings to inspect this page.",

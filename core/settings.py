@@ -335,6 +335,7 @@ class SettingsManager:
             "printer": "",
             "copies": 1,
             "collate": True,
+            "banner_sheet": False,
             "colour": 0,
             "duplex": 0,
             "dpi": 300,
@@ -365,6 +366,7 @@ class SettingsManager:
             "printer": str(raw.get("printer", ""))[:500],
             "copies": integer("copies", 1, 999),
             "collate": bool(raw.get("collate", defaults["collate"])),
+            "banner_sheet": raw.get("banner_sheet", defaults["banner_sheet"]) is True,
             "colour": integer("colour", 0, 1),
             "duplex": integer("duplex", 0, 3),
             "dpi": integer("dpi", 72, 600),
@@ -384,8 +386,14 @@ class SettingsManager:
         }
 
     def get_print_profile(self) -> dict[str, Any]:
-        """Return the last accepted single-document print choices."""
+        """Return the last accepted PDF print choices and shared banner preference."""
         return self._normalise_print_profile(self.get("print_profile", {}))
+
+    def set_print_banner_sheet(self, enabled: bool) -> None:
+        """Save the shared banner preference without replacing PDF print choices."""
+        value = self.get("print_profile", {})
+        profile = value if isinstance(value, dict) else {}
+        self.set("print_profile", {**profile, "banner_sheet": enabled})
 
     def set_print_profile(self, details: dict[str, Any]) -> None:
         profile = self._normalise_print_profile(details)

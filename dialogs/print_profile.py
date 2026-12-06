@@ -38,6 +38,7 @@ def restore_print_profile(owner, profile: dict[str, object]) -> None:
         owner.printer.setCurrentIndex(printer_index)
     owner.copies.setValue(int(profile.get("copies", 1)))
     owner.collate.setChecked(bool(profile.get("collate", True)))
+    owner.banner_sheet.setChecked(profile.get("banner_sheet") is True)
     owner.colour.setCurrentIndex(int(profile.get("colour", 0)))
     owner.duplex.setCurrentIndex(int(profile.get("duplex", 0)))
     dpi = int(profile.get("dpi", 300))

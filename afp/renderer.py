@@ -59,6 +59,10 @@ class Preview(QGraphicsView):
     def __init__(self, parent=None, *, cache=None):
         super().__init__(parent)
         self.setObjectName("afpPreview")
+        # Let AFP Studio open dropped files. The read-only graphics scene
+        # otherwise accepts the drag before it can reach the workspace.
+        self.setAcceptDrops(False)
+        self.viewport().setAcceptDrops(False)
         self.setScene(QGraphicsScene(self))
         self.setAccessibleName("AFP page preview")
         self.has_image = False

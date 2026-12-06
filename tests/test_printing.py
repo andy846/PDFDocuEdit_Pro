@@ -1,9 +1,12 @@
 import time
+from datetime import UTC, datetime
 from threading import Event
+from unicodedata import normalize
 
 import fitz
 import pytest
-from PyQt6.QtCore import QThread, QTimer
+from PyQt6.QtCore import QMarginsF, QSizeF, QThread, QTimer
+from PyQt6.QtGui import QPageLayout, QPageSize, QPainter
 from PyQt6.QtPrintSupport import QPrinter
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
@@ -11,6 +14,7 @@ from PyQt6.QtWidgets import QApplication
 import ui.print_controller as controller_module
 from core.printing import PrintJob, PrintRenderSettings, prepare_print_job
 from core.tasks import TaskCancelled
+from ui.print_banner import PrintBanner, paint_banner
 from ui.print_controller import PrintController
 from ui.print_layout import effective_render_settings
 
@@ -165,7 +169,8 @@ def test_banner_pdf_has_one_summary_per_copy(tmp_path, mode, selected, expected)
                     assert "".join(header) == filename
                     assert f"Copy {copy_number} of 3" in contents
                     assert "Submitted at" in contents and str(tmp_path) not in contents
-                    assert "Source pages " + ", ".join(str(page_index + 1) for page_index in selected) in contents
+                    source_pages = ", ".join(str(page_index + 1) for page_index in selected)
+                    assert f"Source pages {source_pages}" in " ".join(contents.split())
                     assert all(page.rect.contains(fitz.Rect(*block[:4])) for block in page.get_text("blocks"))
                 elif kind == "P":
                     assert not contents and len(page.get_images()) == 1
@@ -184,8 +189,62 @@ def test_banner_pdf_has_one_summary_per_copy(tmp_path, mode, selected, expected)
         QTest.qWait(1)
 
 
-@pytest.mark.parametrize("failure", ["first render", "unknown duplex"])
-def test_banner_does_not_spool_when_job_cannot_start(tmp_path, monkeypatch, failure):
+@pytest.mark.parametrize("paper, orientation, narrow, dpi", [
+    (QPageSize.PageSizeId.A4, QPageLayout.Orientation.Portrait, False, 300),
+    (QPageSize.PageSizeId.A4, QPageLayout.Orientation.Landscape, False, 600),
+    (QPageSize.PageSizeId.A5, QPageLayout.Orientation.Portrait, False, 300),
+    (None, QPageLayout.Orientation.Portrait, True, 300),
+])
+def test_banner_work_order_fits_and_aligns_to_printable_width(tmp_path, paper, orientation, narrow, dpi):
+    app()
+    printer = QPrinter()
+    printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+    output = tmp_path / "banner.pdf"
+    printer.setOutputFileName(str(output))
+    printer.setResolution(dpi)
+    size = QPageSize(paper) if paper else QPageSize(QSizeF(100, 260), QPageSize.Unit.Millimeter)
+    assert printer.setPageLayout(QPageLayout(size, orientation, QMarginsF(8, 10, 12, 14),
+                                             QPageLayout.Unit.Millimeter))
+    printable = fitz.Rect(*printer.pageLayout().paintRectPoints().getCoords())
+    filename = "月結單 & Print <proof> " + "列印測試" * 10 + ".pdf"
+    banner = PrintBanner(3, QPrinter.DuplexMode.DuplexNone, "4–6", "File 2 of 5")
+    painter = QPainter(printer)
+    try:
+        render = effective_render_settings(printer, settings(printer), painter)
+        job = PrintJob(b"", filename, "sample")
+        document = banner.document(job, printer, render, 1, 3, datetime(2026, 12, 5, 9, tzinfo=UTC))
+        paint_banner(painter, document, render)
+    finally:
+        painter.end()
+
+    with fitz.open(output) as result:
+        assert result.page_count == 1
+        page = result[0]
+        contents = page.get_text()
+        assert "JOB DETAILS" in contents and "PRINT SETTINGS" in contents
+        header = contents.split("File 2 of 5", 1)[0].splitlines()[1:]
+        # Qt's PDF font map can return equivalent CJK radicals during extraction.
+        assert "".join(normalize("NFKC", " ".join(header)).split()) == "".join(filename.split())
+        assert "Copy 1 of 3" in contents and f"{dpi} DPI" in contents
+        assert "Source pages 4–6 (3 body pages per copy)" in " ".join(contents.split())
+        assert all(printable.contains(fitz.Rect(*block[:4])) for block in page.get_text("blocks"))
+        rules = page.get_drawings()
+        assert len(rules) == 2
+        assert all(rule["rect"].width > 100 and max(rule["color"]) < 0.8 for rule in rules)
+        label, = page.search_for("Submitted at")
+        value, = page.search_for("2026-12-05")
+        if narrow:
+            assert value.y0 > label.y1
+        else:
+            assert value.x0 > label.x1 and value.y0 == pytest.approx(label.y0, abs=1)
+
+
+@pytest.mark.parametrize(("failure", "message"), [
+    ("first render", "first render failure"),
+    ("unknown duplex", "Two-sided"),
+    ("short paper", "Banner Sheet does not fit"),
+])
+def test_banner_does_not_spool_when_job_cannot_start(tmp_path, monkeypatch, failure, message):
     app()
     source = pdf(tmp_path / "source.pdf")
     create = printer_factory(tmp_path, [])
@@ -195,11 +254,15 @@ def test_banner_does_not_spool_when_job_cannot_start(tmp_path, monkeypatch, fail
             return QPrinter.DuplexMode.DuplexAuto
 
     def printer_for(job, prepared):
-        if failure == "first render":
-            return create(job, prepared)
-        printer = UnknownDuplexPrinter()
-        printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
-        printer.setOutputFileName(str(tmp_path / "printed-source.pdf"))
+        if failure == "unknown duplex":
+            printer = UnknownDuplexPrinter()
+            printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+            printer.setOutputFileName(str(tmp_path / "printed-source.pdf"))
+            return printer
+        printer = create(job, prepared)
+        if failure == "short paper":
+            size = QPageSize(QSizeF(100, 35), QPageSize.Unit.Millimeter)
+            assert printer.setPageSize(size)
         return printer
 
     if failure == "first render":
@@ -215,7 +278,7 @@ def test_banner_does_not_spool_when_job_cannot_start(tmp_path, monkeypatch, fail
     controller.start()
     wait_for(lambda: bool(finished))
     assert finished == [(0, 1, 0, False)]
-    assert ("first render failure" if failure == "first render" else "Two-sided") in statuses[0][2]
+    assert message in statuses[0][2]
     assert not (tmp_path / "printed-source.pdf").exists()
     controller.deleteLater()
     QTest.qWait(1)

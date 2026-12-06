@@ -1,8 +1,15 @@
-# PDFDocuEdit Pro V3.31.0
+# PDFDocuEdit Pro V3.32.0
 
 > Windows 日常開發／實測固定使用 `D:\Python_Project\PDFdocuEdit_Pro` 及 `.venv-dev`；啟動請用 `scripts\launch_dev.cmd`。[開發位置、環境及回退說明](docs/DEVELOPMENT_WORKSPACE.md)。
 
 **PDF Editing & Print Production Suite** — PDF Workspace 支援 PDF 編輯，Document Designer 支援 Mail Merge、PDF 套印及可覆核的生產工作流。Windows 版加入獨立 AFP Studio。文件及客戶資料在本機處理。
+
+## v3.32.0 — AFP 預覽與轉檔、Banner Sheet
+
+- 可將 `.afp` 檔案從 Windows 檔案總管拖入 AFP Studio 開啟。
+- 改善 AFP 內嵌影像、字型及浮水印疊印。未能核實字形時，可在 **Preview Findings** 查閱碼位。
+- **Print PDF、Batch Print 同 Direct Print AFP** 共用上次按 **Print** 時確認嘅 Banner Sheet 選項，並採用新版黑白工單版面。
+- Windows x64 Managed Launcher 可用 **Check for Updates** 升級。[發布說明](docs/RELEASE_NOTES_3.32.0.md)
 
 ## v3.31.0 — 打印 Banner Sheet
 
