@@ -155,7 +155,7 @@ def _bundled_families(filename):
 
 
 def _summary_font():
-    if sys.platform == "win32":
+    if sys.platform == "win32" and "Arial" in QFontDatabase.families():
         # Qt's Windows PDF backend can omit text set in application-loaded fonts.
         return QFont("Arial")
     font = QFont()
