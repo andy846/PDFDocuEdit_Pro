@@ -438,7 +438,7 @@ class SidePanel(QFrame):
                 ToolItem("freetext_box", "Text box", "square-type"),
                 ToolItem("freetext_callout", "Callout", "message-square-more"),
                 ToolItem("redact", "Redact content", "eraser"),
-                ToolItem("batch_redaction_review", "Batch Redaction…", "eraser"),
+                ToolItem("batch_redaction_review", "Batch Redaction…", "batch-redaction"),
                 ToolItem("stamp", "Rubber stamp", "stamp"),
                 ToolItem(
                     "signature",
