@@ -6540,6 +6540,8 @@ class PDFViewer(QMainWindow):
         message.setWindowTitle("OCR complete")
         message.setIcon(QMessageBox.Icon.Information)
         message.setText(f"Created searchable PDF: {target.name}")
+        skipped = len(result.skipped_pages)
+        message.setInformativeText(f"Pages processed by OCR: {len(result.pages) - skipped:,} · Skipped: {skipped:,}")
         open_button = message.addButton(
             "Open in new tab", QMessageBox.ButtonRole.ActionRole
         )
@@ -6851,6 +6853,7 @@ class PDFViewer(QMainWindow):
             details["exclude_keywords"],
             details["first_cell_only"],
             details["encoding"],
+            overwrite=details["overwrite"],
             progress_argument="progress",
             cancel_argument="is_cancelled",
         )

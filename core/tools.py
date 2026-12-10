@@ -4,19 +4,26 @@ from __future__ import annotations
 
 import csv
 import html
+import io
 import os
 import re
 import secrets
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from collections import Counter
 from collections.abc import Callable, Iterable
+from contextlib import ExitStack
 from pathlib import Path
 
 import pymupdf as fitz
 
 from core.diagnostics import log_failure
 
+from .cancellation import TaskCancelled
 from .capabilities import CapabilityId, detect_capabilities
+from .errors import ToolError
+from .io_atomic import atomic_output
 from .measurement import copy_page_scales
 from .overlay import OverlayFileResult, OverlayOptions, apply_overlay_page
 from .pdf_io import set_safe_pdf_metadata, set_safe_pdf_toc, validate_pdf_file
@@ -24,10 +31,6 @@ from .performance import PerformanceTrace
 from .platform_service import PlatformService
 
 ProgressCallback = Callable[[int, int, str], None]
-
-
-class ToolError(RuntimeError):
-    pass
 
 
 def _progress(callback: ProgressCallback | None, current: int, total: int, message: str) -> None:
@@ -356,6 +359,43 @@ def convert_pdf_to_word(source_path: str | os.PathLike[str], output_path: str | 
     return target
 
 
+def _export_office_com(create_object, source: Path, generated: Path) -> None:
+    app = document = None
+    suffix = source.suffix.lower()
+    try:
+        if suffix in {".xlsx", ".xls"}:
+            app = create_object("Excel.Application")
+            app.Visible = False
+            app.DisplayAlerts = False
+            document = app.Workbooks.Open(str(source), UpdateLinks=0, ReadOnly=True)
+            document.ExportAsFixedFormat(0, str(generated))
+        elif suffix in {".docx", ".doc"}:
+            app = create_object("Word.Application")
+            app.Visible = False
+            app.DisplayAlerts = 0
+            document = app.Documents.Open(str(source), ReadOnly=True, AddToRecentFiles=False)
+            document.SaveAs(str(generated), FileFormat=17)
+        else:
+            app = create_object("PowerPoint.Application")
+            document = app.Presentations.Open(str(source), ReadOnly=True, WithWindow=False)
+            document.SaveAs(str(generated), FileFormat=32)
+    finally:
+        if document is not None:
+            try:
+                if suffix in {".ppt", ".pptx"}:
+                    document.Close()
+                else:
+                    document.Close(SaveChanges=False)
+            except Exception:
+                log_failure('Office conversion could not close its document', 10)
+            document = None
+        if app is not None:
+            try:
+                app.Quit()
+            except Exception:
+                log_failure('Office conversion could not quit its application', 10)
+
+
 def convert_office_files(
     paths: Iterable[str | os.PathLike[str]],
     output_dir: str | os.PathLike[str],
@@ -383,7 +423,7 @@ def convert_office_files(
         )
     outputs: list[Path] = []
 
-    def destination_for(source: Path) -> tuple[Path, Path]:
+    def destination_for(source: Path) -> Path:
         destination = folder
         if keep_structure and root:
             try:
@@ -391,97 +431,58 @@ def convert_office_files(
             except ValueError:
                 destination = folder
         destination.mkdir(parents=True, exist_ok=True)
-        return destination, destination / f"{source.stem}.pdf"
+        return destination / f"{source.stem}.pdf"
 
-    jobs = [(source, *destination_for(source)) for source in sources]
-    _check_distinct_targets((source, target) for source, _folder, target in jobs)
+    jobs = [(source, destination_for(source)) for source in sources]
+    _check_distinct_targets(jobs)
+    cancelled = is_cancelled or (lambda: False)
+    with ExitStack() as backend:
+        create_object = None
+        if capability.backend != "LibreOffice":
+            import comtypes
+            import comtypes.client
 
-    if capability.backend == "LibreOffice":
-        for index, (source, destination, target) in enumerate(jobs, 1):
-            if is_cancelled and is_cancelled():
+            comtypes.CoInitialize()
+            backend.callback(comtypes.CoUninitialize)
+            create_object = comtypes.client.CreateObject
+        for index, (source, target) in enumerate(jobs, 1):
+            if cancelled():
                 break
             _progress(progress, index - 1, len(sources), source.name)
-            if target.exists() and not overwrite:
-                _progress(progress, index, len(sources), f"Skipped {source.name}")
-                continue
-            result = PlatformService.run(
-                [
-                    capability.path,
-                    "--headless",
-                    "--convert-to",
-                    "pdf",
-                    "--outdir",
-                    str(destination),
-                    str(source),
-                ],
-                timeout=300,
-            )
-            if result.returncode != 0 or not target.exists():
-                raise ToolError(result.stderr.strip() or f"Failed to convert {source.name}.")
-            outputs.append(target)
-            _progress(progress, index, len(sources), source.name)
-        return outputs
-
-    # Import Windows COM only inside the Windows-only backend.
-    import comtypes
-    import comtypes.client
-
-    comtypes.CoInitialize()
-    try:
-        for index, (source, _destination, target) in enumerate(jobs, 1):
-            if is_cancelled and is_cancelled():
-                break
-            _progress(progress, index - 1, len(sources), source.name)
-            suffix = source.suffix.lower()
-            app = document = None
             if target.exists() and not overwrite:
                 _progress(progress, index, len(sources), f"Skipped {source.name}")
                 continue
             try:
-                if suffix in {".xlsx", ".xls"}:
-                    app = comtypes.client.CreateObject("Excel.Application")
-                    app.Visible = False
-                    app.DisplayAlerts = False
-                    document = app.Workbooks.Open(str(source))
-                    document.ExportAsFixedFormat(0, str(target))
-                elif suffix in {".docx", ".doc"}:
-                    app = comtypes.client.CreateObject("Word.Application")
-                    app.Visible = False
-                    app.DisplayAlerts = 0
-                    document = app.Documents.Open(str(source))
-                    document.SaveAs(str(target), FileFormat=17)
-                elif suffix in {".pptx", ".ppt"}:
-                    app = comtypes.client.CreateObject("PowerPoint.Application")
-                    document = app.Presentations.Open(str(source), WithWindow=False)
-                    document.SaveAs(str(target), FileFormat=32)
-                else:
-                    continue
+                with atomic_output(target, overwrite=overwrite) as staged:
+                    with tempfile.TemporaryDirectory(prefix=".office-", dir=target.parent) as work:
+                        generated = Path(work) / target.name
+                        if create_object is None:
+                            profile = (Path(work) / "profile").as_uri()
+                            result = PlatformService.run_cancellable(
+                                [capability.path, f"-env:UserInstallation={profile}", "--headless",
+                                 "--convert-to", "pdf", "--outdir", work, str(source)],
+                                is_cancelled=cancelled, timeout=300,
+                            )
+                            if result.returncode:
+                                raise ToolError(
+                                    (result.stderr or result.stdout).strip() or "LibreOffice returned an error."
+                                )
+                        else:
+                            _export_office_com(create_object, source, generated)
+                        if cancelled():
+                            raise TaskCancelled
+                        validate_pdf_file(generated, is_cancelled=cancelled)
+                        os.replace(generated, staged)
+                    if cancelled():
+                        raise TaskCancelled
                 outputs.append(target)
+            except TaskCancelled:
+                break
+            except FileExistsError as exc:
+                raise ToolError(f"Cannot publish {source.name}: {target.name} already exists.") from exc
             except Exception as exc:
                 raise ToolError(f"Failed to convert {source.name}: {exc}") from exc
-            finally:
-                if document is not None:
-                    try:
-                        document.Close(SaveChanges=False)
-                    except Exception:
-                        log_failure('tools.convert_office_files: fallback after failure', 10)
-                        pass
-                    document = None
-                if app is not None:
-                    try:
-                        app.Quit()
-                    except Exception:
-                        log_failure('tools.convert_office_files: fallback after failure', 10)
-                        pass
-                    try:
-                        app.Release()
-                    except Exception:
-                        log_failure('tools.convert_office_files: fallback after failure', 10)
-                        pass
-                    app = None
             _progress(progress, index, len(sources), source.name)
-    finally:
-        comtypes.CoUninitialize()
     return outputs
 
 
@@ -810,6 +811,11 @@ def deep_search(
     keywords = [keyword.strip().casefold() for keyword in query.split(",") if keyword.strip()]
     if not keywords:
         raise ToolError("Enter text to search for.")
+    decoder = None
+    if search_barcodes:
+        from .deep_search import _barcode_values, load_barcode_decoder
+
+        decoder = load_barcode_decoder()
     results: list[dict[str, object]] = []
     files = _pdf_files(folder, include_subfolders)
     for index, path in enumerate(files):
@@ -823,7 +829,11 @@ def deep_search(
                 for page_index, page in enumerate(doc):
                     if is_cancelled and is_cancelled():
                         break
-                    snippet = _page_search_match(page, keywords, search_barcodes)
+                    try:
+                        barcodes = _barcode_values(page, decoder) if decoder is not None else ()
+                    except Exception as exc:
+                        raise ToolError(f"Barcode scan failed on page {page_index + 1}: {exc}") from exc
+                    snippet = _page_search_match(page, keywords, barcodes)
                     if snippet:
                         pages.append(page_index + 1)
                         snippets.append(snippet)
@@ -846,7 +856,7 @@ def deep_search(
     return results
 
 
-def _page_search_match(page, keywords: list[str], search_barcodes: bool) -> str:
+def _page_search_match(page, keywords: list[str], barcodes: Iterable[str]) -> str:
     """Return a match snippet for the first keyword found on the page.
 
     Keyword matching covers the extracted text and, when enabled, the decoded
@@ -859,9 +869,7 @@ def _page_search_match(page, keywords: list[str], search_barcodes: bool) -> str:
         match = re.search(re.escape(keyword), text, re.IGNORECASE)
         if match:
             return " ".join(text[max(0, match.start() - 60): match.end() + 90].split())
-    if not search_barcodes:
-        return ""
-    data = _page_barcode_data(page)
+    data = " ".join(barcodes)
     if not data:
         return ""
     for keyword in keywords:
@@ -871,29 +879,6 @@ def _page_search_match(page, keywords: list[str], search_barcodes: bool) -> str:
                 data[max(0, match.start() - 60): match.end() + 90].split()
             )
     return ""
-
-
-def _page_barcode_data(page) -> str:
-    """Decode barcodes/QR codes rendered on a page, joined into one string."""
-    try:
-        from PIL import Image
-        from pyzbar.pyzbar import decode
-    except ImportError:
-        return ""
-    try:
-        pixmap = page.get_pixmap(dpi=150, alpha=False)
-        image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
-        parts: list[str] = []
-        for value in decode(image):
-            try:
-                parts.append(value.data.decode("utf-8", errors="replace"))
-            except Exception:
-                log_failure('tools._page_barcode_data: fallback after failure', 10)
-                continue
-        return " ".join(parts)
-    except Exception:
-        log_failure('tools._page_barcode_data: fallback after failure', 10)
-        return ""
 
 
 def export_search_results_csv(results: list[dict[str, object]], output_path: str | os.PathLike[str]) -> Path:
@@ -974,6 +959,8 @@ def merge_spreadsheets(
     encoding: str = "auto",
     progress: ProgressCallback | None = None,
     is_cancelled: Callable[[], bool] | None = None,
+    *,
+    overwrite: bool = True,
 ) -> Path:
     capability = detect_capabilities()[CapabilityId.SPREADSHEET]
     if not capability.available:
@@ -984,27 +971,14 @@ def merge_spreadsheets(
         text = value.strip()
         if not text:
             return None
-        # Match pandas' useful numeric inference from the legacy tool while
-        # preserving identifiers such as 00123 as text.
-        if re.fullmatch(r"[+-]?(?:0|[1-9][0-9]*)", text):
-            unsigned = text.lstrip("+-")
-            if len(unsigned) == 1 or not unsigned.startswith("0"):
-                try:
+        if re.fullmatch(r"[+-]?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?|\.[0-9]+)", text):
+            digits = text.lstrip("+-").replace(".", "").lstrip("0")
+            if len(digits) <= 15:
+                if "." not in text:
                     return int(text)
-                except ValueError:
-                    log_failure('tools.csv_value: fallback after failure', 10)
-                    pass
-        if re.fullmatch(
-            r"[+-]?(?:[0-9]+[.][0-9]*|[.][0-9]+|"
-            r"[0-9]+[eE][+-]?[0-9]+|"
-            r"[0-9]+[.][0-9]*[eE][+-]?[0-9]+)",
-            text,
-        ):
-            try:
-                return float(text)
-            except ValueError:
-                log_failure('tools.csv_value: fallback after failure', 10)
-                pass
+                number = float(text)
+                if not digits or abs(number) >= sys.float_info.min:
+                    return number
         return value
 
     def blank_row(row: Iterable[object]) -> bool:
@@ -1045,23 +1019,48 @@ def merge_spreadsheets(
         finally:
             workbook.release_resources()
 
-    def unique_headers(values: Iterable[object]) -> list[str]:
-        result: list[str] = []
-        counts: dict[str, int] = {}
+    def column_keys(values: Iterable[object]) -> list[tuple[str, int]]:
+        result = []
+        counts: Counter[str] = Counter()
         for column, value in enumerate(values, 1):
             base = str(value).strip() if value is not None else ""
-            base = base or f"Column {column}"
-            counts[base] = counts.get(base, 0) + 1
-            result.append(base if counts[base] == 1 else f"{base} ({counts[base]})")
+            if base:
+                counts[base] += 1
+            result.append((base, counts[base] if base else column))
         return result
 
-    tables: list[tuple[list[object], list[list[object]]]] = []
-    source_values = list(paths)
+    def header_labels(keys: Iterable[tuple[str, int]]) -> list[str]:
+        reserved = {base for base, _ in keys if base}
+        used = set()
+        labels = []
+        for base, occurrence in keys:
+            if base and occurrence == 1:
+                label = base
+            else:
+                name, number = (base, occurrence) if base else (f"Column {occurrence}", 1)
+                label = name if number == 1 else f"{name} ({number})"
+                while label in reserved or label in used:
+                    number += 1
+                    label = f"{name} ({number})"
+            used.add(label)
+            labels.append(label)
+        return labels
+
+    def csv_cell(value):
+        if isinstance(value, str) and value.lstrip(" \t\r\n\ufeff").startswith(("=", "+", "-", "@")):
+            return "'" + value
+        return value
+
+    requested = Path(output_path).expanduser()
+    target = requested.parent.resolve() / requested.name
+    source_values = [Path(value).expanduser().resolve() for value in paths]
+    if any(path == target or (target.exists() and path.exists() and path.samefile(target)) for path in source_values):
+        raise ToolError("The merge output cannot replace an input spreadsheet.")
+    tables: list[tuple[list[tuple[str, int]], list[list[object]]]] = []
     keywords = [value.casefold() for value in (exclude_keywords or []) if value]
-    for file_index, value in enumerate(source_values, 1):
+    for file_index, path in enumerate(source_values, 1):
         if is_cancelled and is_cancelled():
-            break
-        path = Path(value).expanduser().resolve()
+            return target
         _progress(progress, file_index - 1, len(source_values), path.name)
         if path.suffix.lower() == ".csv":
             raw = path.read_bytes()
@@ -1077,10 +1076,9 @@ def merge_spreadsheets(
                     break
                 except UnicodeDecodeError:
                     continue
-            rows = [
-                [csv_value(cell) for cell in row]
-                for row in csv.reader((decoded or "").splitlines())
-            ]
+            if decoded is None:
+                raise ToolError(f"Cannot decode {path.name} using the selected CSV encoding.")
+            rows = list(csv.reader(io.StringIO(decoded, newline="")))
         elif path.suffix.lower() == ".xlsx":
             workbook = load_workbook(path, read_only=True, data_only=True)
             try:
@@ -1096,6 +1094,8 @@ def merge_spreadsheets(
         if rows:
             data_rows: list[list[object]] = []
             for row in rows[1:]:
+                if path.suffix.lower() == ".csv":
+                    row = [csv_value(cell) for cell in row]
                 cells = (
                     [str(row[0] if row and row[0] is not None else "")]
                     if first_cell_only
@@ -1108,43 +1108,75 @@ def merge_spreadsheets(
                 ):
                     continue
                 data_rows.append(list(row))
-            tables.append((unique_headers(rows[0]), data_rows))
+            header = rows[0]
+            width = max((len(row) for row in data_rows), default=0)
+            tables.append((column_keys([*header, *([None] * (width - len(header)))]), data_rows))
         _progress(progress, file_index, len(source_values), path.name)
-    target = Path(output_path).expanduser().resolve()
     if is_cancelled and is_cancelled():
         return target
     if not tables:
         raise ToolError("Select at least one CSV or Excel file.")
 
-    headers: list[object] = []
-    for source_headers, _rows in tables:
-        for header in source_headers:
-            if header not in headers:
-                headers.append(header)
-    combined: list[list[object]] = []
-    for source_headers, rows in tables:
-        positions = {header: index for index, header in enumerate(source_headers)}
-        for row in rows:
-            merged_row = [
-                row[position] if (position := positions.get(header)) is not None and position < len(row) else None
-                for header in headers
-            ]
-            if not blank_row(merged_row):
-                combined.append(merged_row)
+    keys = dict.fromkeys(key for source_keys, _ in tables for key in source_keys)
+    headers = header_labels(keys)
 
-    if target.suffix.lower() == ".csv":
-        with target.open("w", newline="", encoding="utf-8-sig") as handle:
-            writer = csv.writer(handle)
-            writer.writerow(headers)
-            writer.writerows(combined)
-    else:
-        workbook = Workbook()
-        sheet = workbook.active
-        sheet.title = "sheet1"
-        sheet.append(headers)
-        for row in combined:
-            sheet.append(row)
-        workbook.save(target)
+    def output_rows():
+        yield headers
+        for source_keys, rows in tables:
+            mapping = {key: index for index, key in enumerate(source_keys)}
+            positions = [mapping.get(key) for key in keys]
+            for row in rows:
+                merged = [row[pos] if pos is not None and pos < len(row) else None for pos in positions]
+                if not blank_row(merged):
+                    yield merged
+
+    def check_cancel():
+        if is_cancelled and is_cancelled():
+            raise TaskCancelled
+
+    try:
+        with atomic_output(target, overwrite=overwrite) as staged:
+            if target.suffix.lower() == ".csv":
+                with staged.open("w", newline="", encoding="utf-8-sig") as handle:
+                    writer = csv.writer(handle)
+                    for row in output_rows():
+                        check_cancel()
+                        writer.writerow([csv_cell(value) for value in row])
+                with staged.open(newline="", encoding="utf-8-sig") as handle:
+                    for saved, expected in zip(csv.reader(handle), output_rows(), strict=True):
+                        check_cancel()
+                        if saved != [str(csv_cell(value)) if value is not None else "" for value in expected]:
+                            raise ToolError("The merged CSV did not pass output validation.")
+            else:
+                workbook = Workbook()
+                try:
+                    sheet = workbook.active
+                    sheet.title = "sheet1"
+                    for row_number, row in enumerate(output_rows(), 1):
+                        check_cancel()
+                        for column, value in enumerate(row, 1):
+                            if isinstance(value, str) and len(value) > 32767:
+                                raise ToolError(f"Merged row {row_number}, column {column} exceeds Excel's text limit.")
+                            cell = sheet.cell(row_number, column, value)
+                            if isinstance(value, str):
+                                cell.data_type = "s"
+                    workbook.save(staged)
+                finally:
+                    workbook.close()
+                reopened = load_workbook(staged, read_only=True)
+                try:
+                    for saved, expected in zip(reopened.active.iter_rows(max_col=len(headers)), output_rows(), strict=True):
+                        check_cancel()
+                        if any(isinstance(value, str) and (cell.data_type != "s" or cell.value != value)
+                               for cell, value in zip(saved, expected, strict=True)):
+                            raise ToolError("The merged workbook did not preserve its text fields.")
+                finally:
+                    reopened.close()
+            check_cancel()
+    except TaskCancelled:
+        return target
+    except FileExistsError as exc:
+        raise ToolError(f"Cannot publish the merged spreadsheet: {target.name} already exists.") from exc
     return target
 
 

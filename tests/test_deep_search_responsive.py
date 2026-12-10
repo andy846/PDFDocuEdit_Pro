@@ -242,8 +242,10 @@ def test_invalid_folder_finishes_with_actionable_error(qt_application, tmp_path)
 def test_pause_after_text_waits_before_barcode_decode(search, monkeypatch):
     dialog, app, entered, release, visited = search
     decoded = []
+    monkeypatch.setattr("core.deep_search.load_barcode_decoder", lambda: object())
+    monkeypatch.setattr("ui.deep_search_dialog.load_barcode_decoder", lambda: object())
     monkeypatch.setattr("core.deep_search._barcode_values",
-                        lambda page: decoded.append((page.parent.name, page.number)) or ())
+                        lambda page, _decoder: decoded.append((page.parent.name, page.number)) or ())
     dialog.barcodes.setChecked(True)
     dialog._search()
     wait(app, entered.is_set)

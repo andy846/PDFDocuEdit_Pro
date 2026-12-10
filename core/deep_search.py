@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pymupdf as fitz
@@ -126,15 +126,22 @@ class ExactTextMatcher:
         return _matches(value, candidates, path, filename, page, "text")
 
 
-def _barcode_values(page: fitz.Page) -> Iterable[str]:
-    """Decode each barcode independently so occurrence counts remain accurate."""
+def load_barcode_decoder():
+    """Check the Python decoder required by Deep Search, including its native library."""
     try:
         from PIL import Image
         from pyzbar.pyzbar import decode
-    except ImportError:
-        return ()
+    except (ImportError, OSError) as exc:
+        raise ToolError("Barcode search unavailable: Pillow, pyzbar or the ZBar library could not be loaded. "
+                        "Turn off Include barcode content to search text.") from exc
+    return Image.frombytes, decode
+
+
+def _barcode_values(page: fitz.Page, decoder) -> Iterable[str]:
+    """Decode each barcode independently so occurrence counts remain accurate."""
+    frombytes, decode = decoder
     pixmap = page.get_pixmap(dpi=150, alpha=False)
-    image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+    image = frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
     return tuple(item.data.decode("utf-8", errors="replace") for item in decode(image))
 
 
@@ -164,7 +171,7 @@ def compile_patterns(keywords):
     return tuple((term, re.compile(re.escape(term), re.IGNORECASE)) for term in keywords)
 
 
-def scan_file(path, matcher, *, search_barcodes=False, fuzzy_keywords=(), batch_size=200,
+def scan_file(path, matcher, *, barcode_decoder=None, fuzzy_keywords=(), batch_size=200,
               progress=None, is_cancelled=lambda: False, open_document=fitz.open):
     """Scan one file using the same text page and hit generation in all workers."""
     pending = []
@@ -188,8 +195,12 @@ def scan_file(path, matcher, *, search_barcodes=False, fuzzy_keywords=(), batch_
                 )
                 if is_cancelled():
                     return
-                if search_barcodes:
-                    for value in _barcode_values(page):
+                if barcode_decoder is not None:
+                    try:
+                        values = _barcode_values(page, barcode_decoder)
+                    except Exception as exc:
+                        raise ToolError(f"Barcode scan failed on page {page_number}: {exc}") from exc
+                    for value in values:
                         hits.extend(_matches(value, matcher.patterns, path_text, filename, page_number, "barcode"))
                 matching_pages += bool(hits)
                 file_matches += len(hits)
@@ -224,6 +235,7 @@ def search_folder_detailed(
 ) -> SearchRun:
     """Stream occurrence-level results without retaining them all in RAM."""
     keywords = parse_keywords(query)
+    barcode_decoder = load_barcode_decoder() if search_barcodes else None
     if fuzzy_text:
         if any(len(" ".join(term.casefold().split())) < 2 for term in keywords):
             raise ToolError("Each fuzzy search term must contain at least two characters.")
@@ -241,10 +253,10 @@ def search_folder_detailed(
             if progress:
                 progress(completed, len(files), f"{filename} · page {number}/{total}")
 
-        for batch in scan_file(path, matcher, search_barcodes=search_barcodes,
+        for batch in scan_file(path, matcher, barcode_decoder=barcode_decoder,
                                fuzzy_keywords=keywords if fuzzy_text else (), batch_size=batch_size,
                                progress=page_progress, is_cancelled=cancelled):
-            on_batch(batch)
+            on_batch(replace(batch, staged=True) if barcode_decoder is not None else batch)
             if batch.file:
                 matches += batch.file.matches
                 matched_files += bool(batch.file.matches)

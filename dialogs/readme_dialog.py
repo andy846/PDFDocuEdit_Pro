@@ -25,6 +25,30 @@ is a separate Windows workspace for AFP inspection and conversion. Documents
 and customer data are processed locally. The current production distribution
 supports Windows x64, with an account-enabled Apple Silicon Mac testing build (not Apple notarized).
 
+## New in v3.34.0 — Faster extraction and verified PDF sources
+
+* **Extract Text Region** and Visual Workflow **Extract Regions** share page
+  analysis for multiple regions while keeping each region's text boundaries
+  and field rules.
+* In **OCR → Create searchable PDF**, select **Skip pages with extractable
+  text** to keep the existing text layer on those pages. Leave it off to
+  process every selected page, including pages with both text and scans. The
+  result lists processed and skipped pages. OCR clears each page's temporary
+  image as it goes.
+* In **Merge PDFs → Advanced**, enable **Strict source verification**. Display
+  each verified **Source** preview, select its pages and use **Confirm source /
+  page selection**. **Generate** checks the reviewed fingerprints again. A
+  mismatch stops the merge and keeps any existing output. Strict lists saved
+  as `.pdmerge` require v3.34.0 or later and must be confirmed again after opening.
+* **Compare PDFs** uses matching content to align large changed sections.
+  Select **Needs review** rows and use **Pair** to compare pages whose
+  correspondence is uncertain. **Advanced Page Organizer** uses fewer full
+  document copies during Apply.
+* Office conversion verifies each new PDF before saving it to the chosen
+  destination. Spreadsheet merge keeps duplicate columns and long CSV
+  identifiers. **Deep Search** reports unavailable barcode decoding and
+  identifies file errors in the exported search report.
+
 ## New in v3.33.0 — Batch Redaction and Deep Search
 
 * Open a PDF and choose **Annotate & Edit → Batch Redaction…**. Enter one

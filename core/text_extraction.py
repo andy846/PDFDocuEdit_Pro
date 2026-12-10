@@ -11,13 +11,14 @@ import json
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import pymupdf as fitz
 
 from core.cancellation import TaskCancelled
 from core.io_atomic import atomic_output
-from workflow.extraction import ExtractionSpec, extract_page
+from workflow.extraction import ExtractionSpec, extract_regions
 
 
 def check_cancel(cancelled):
@@ -77,14 +78,14 @@ def scan(source, spec, pages, target, *, protected=(), progress=None, is_cancell
                 CREATE TABLE cells (page INTEGER, field TEXT, raw TEXT, value TEXT, issue TEXT,
                     PRIMARY KEY(page, field));
             """)
+            checkpoint = partial(check_cancel, is_cancelled) if is_cancelled is not None else None
             for ordinal, index in enumerate(pages):
                 check_cancel(is_cancelled)
                 page = pdf[index]
                 page_issues = []
                 has_text = None
-                for region in spec.regions:
-                    check_cancel(is_cancelled)
-                    raw, value, issue = extract_page(page, region)
+                results = extract_regions(page, spec.regions, checkpoint=checkpoint)
+                for region, (raw, value, issue) in zip(spec.regions, results, strict=True):
                     if issue.startswith("Page size"):
                         issue = "Geometry Mismatch: " + issue
                     elif not raw.strip():

@@ -6,8 +6,10 @@ import json
 import math
 import re
 import sqlite3
+import weakref
 from contextlib import closing, nullcontext
 from dataclasses import asdict, dataclass, field
+from functools import partial
 from pathlib import Path
 
 import pymupdf as fitz
@@ -118,16 +120,98 @@ class ExtractionResult:
     issues: int
 
 
-def extract_page(page, region):
-    """Coordinates are visible-page mm, transformed to unrotated PDF coordinates."""
-    width, height = page.rect.width / MM_TO_PT, page.rect.height / MM_TO_PT
+_SIZE_MISMATCH = ("", "", "Page size differs from the reference; configure a matching region")
+
+
+def _region_clip(region, width, height, derotation):
     if abs(width - region.page_width_mm) > .15 or abs(height - region.page_height_mm) > .15:
-        return "", "", "Page size differs from the reference; configure a matching region"
+        return None
     rect = fitz.Rect(region.x_mm, region.y_mm, region.x_mm + region.width_mm,
                      region.y_mm + region.height_mm) * MM_TO_PT
-    raw = page.get_text("text", clip=rect * page.derotation_matrix, sort=True)
+    return rect * derotation
+
+
+def _format_region(region, raw):
     value = region.clean(raw)
     return raw, value, region.problem(value)
+
+
+def extract_page(page, region):
+    """Coordinates are visible-page mm, transformed to unrotated PDF coordinates."""
+    bounds = page.rect
+    clip = _region_clip(region, bounds.width / MM_TO_PT, bounds.height / MM_TO_PT, page.derotation_matrix)
+    if clip is None:
+        return _SIZE_MISMATCH
+    return _format_region(region, page.get_text("text", clip=clip, sort=True))
+
+
+def _unrotated_display_list(page):
+    # Page.get_textpage() also evaluates content at rotation zero. Capture the
+    # list in that coordinate space while preserving the visible page rotation.
+    rotation = page.rotation
+    if not rotation:
+        return page.get_displaylist(annots=True)
+    page.set_rotation(0)
+    try:
+        return page.get_displaylist(annots=True)
+    finally:
+        page.set_rotation(rotation)
+
+
+def _replay_region(page, display_list, clip, identity, infinite):
+    native = fitz.mupdf
+    text = native.FzStextPage(fitz.JM_rect_from_py(clip))
+    device = native.fz_new_stext_device(text, native.FzStextOptions(fitz.TEXTFLAGS_TEXT))
+    try:
+        native.fz_run_display_list(display_list.this, device, identity, infinite, native.FzCookie())
+    finally:
+        native.fz_close_device(device)
+    text_page = fitz.TextPage(text)
+    text_page.parent = weakref.proxy(page)
+    # A second clip here filters whole words by overlap. The native text
+    # device already clips individual characters before PyMuPDF sorts them.
+    return page.get_text("text", textpage=text_page, sort=True)
+
+
+def extract_regions(page, regions, *, checkpoint=None):
+    """Yield ordered region results, sharing only this worker's current page."""
+    if len(regions) < 2 or fitz.VersionBind != "2.2":
+        for region in regions:
+            if checkpoint is not None:
+                checkpoint()
+            yield extract_page(page, region)
+        return
+    bounds = page.rect
+    width, height = bounds.width / MM_TO_PT, bounds.height / MM_TO_PT
+    derotation = page.derotation_matrix
+    rotation = page.rotation
+    display_list = None
+    replay = True
+    for region in regions:
+        if checkpoint is not None:
+            checkpoint()
+        clip = _region_clip(region, width, height, derotation)
+        if clip is None:
+            yield _SIZE_MISMATCH
+            continue
+        raw = None
+        if replay:
+            try:
+                if display_list is None:
+                    display_list = _unrotated_display_list(page)
+                    identity = fitz.mupdf.FzMatrix()
+                    infinite = fitz.JM_rect_from_py(fitz.INFINITE_RECT())
+                raw = _replay_region(page, display_list, clip, identity, infinite)
+            except Exception:
+                # MuPDF's SWIG errors do not inherit from RuntimeError. Retry
+                # through the original API only if the page geometry is intact.
+                if page.rotation != rotation:
+                    raise
+                display_list = None
+                replay = False
+        if raw is None:
+            raw = page.get_text("text", clip=clip, sort=True)
+        yield _format_region(region, raw)
 
 
 def scan_pdf(source, spec, target, *, progress=None, is_cancelled=None):
@@ -151,13 +235,14 @@ def scan_pdf(source, spec, target, *, progress=None, is_cancelled=None):
                 CREATE TABLE provenance (page INTEGER PRIMARY KEY, source_file TEXT, source_page INTEGER);
             """)
             issues = 0
+            checkpoint = partial(check_cancel, is_cancelled) if is_cancelled is not None else None
             for index in range(pdf.page_count):
                 check_cancel(is_cancelled)
                 page = pdf[index]
                 has_text = None
-                for region in spec.regions:
-                    # First/role scopes are resolved after grouping, not guessed here.
-                    raw, value, issue = extract_page(page, region)
+                # First/role scopes are resolved after grouping.
+                results = extract_regions(page, spec.regions, checkpoint=checkpoint)
+                for region, (raw, value, issue) in zip(spec.regions, results, strict=True):
                     if not raw.strip() and not issue.startswith("Page size"):
                         if has_text is None:
                             has_text = bool(page.get_text().strip())

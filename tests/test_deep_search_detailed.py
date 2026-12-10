@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 import fitz
 import pytest
@@ -21,6 +22,7 @@ from core.deep_search import (
 from core.deep_search_runtime import read_search_query
 from core.search_report import ReportMeta, export_csv, export_html
 from core.search_results_store import SearchResultsStore
+from core.tools import ToolError, deep_search
 from ui.deep_search_dialog import DeepSearchDialog
 from ui.search_hits_model import SearchHitsModel
 
@@ -61,12 +63,90 @@ def test_detailed_search_counts_every_occurrence_and_keyword(tmp_path: Path) -> 
 def test_detailed_search_checks_barcodes_even_when_text_matches(tmp_path: Path,
                                                                 monkeypatch) -> None:
     _pdf(tmp_path / "a.pdf", "apple")
-    monkeypatch.setattr("core.deep_search._barcode_values", lambda _page: ("apple apple",))
+    monkeypatch.setattr("core.deep_search.load_barcode_decoder", lambda: object())
+    monkeypatch.setattr("core.deep_search._barcode_values", lambda _page, _decoder: ("apple apple",))
     batches: list[SearchBatch] = []
     search_folder_detailed(tmp_path, "apple", search_barcodes=True, on_batch=batches.append)
     assert [hit.source for batch in batches for hit in batch.hits] == [
         "text", "barcode", "barcode"
     ]
+
+
+@pytest.mark.parametrize('error', [ImportError, OSError])
+def test_missing_barcode_decoder_stops_before_any_results(qt_application, tmp_path, error):
+    from builtins import __import__ as original_import
+
+    def unavailable(name, *args, **kwargs):
+        if name == 'pyzbar.pyzbar':
+            raise error('Test decoder is unavailable')
+        return original_import(name, *args, **kwargs)
+
+    _pdf(tmp_path / 'a.pdf', 'apple')
+    dialog = DeepSearchDialog(str(tmp_path))
+    dialog.query.setText('apple')
+    dialog.barcodes.setChecked(True)
+    previous = dialog._store
+    try:
+        with patch('builtins.__import__', side_effect=unavailable):
+            dialog._search()
+            assert dialog._task is None and dialog._store is previous
+            assert 'Barcode search unavailable' in dialog.status.text()
+            with pytest.raises(ToolError, match='Barcode search unavailable'):
+                search_folder_detailed(tmp_path, 'apple', search_barcodes=True, on_batch=lambda _: pytest.fail('scanned'))
+            with pytest.raises(ToolError, match='Barcode search unavailable'):
+                deep_search(tmp_path, 'apple', search_barcodes=True)
+    finally:
+        dialog.close()
+
+
+def test_barcode_page_error_preserves_completed_file_and_marks_export_incomplete(
+    qt_application, tmp_path, monkeypatch,
+):
+    _pdf(tmp_path / "a.pdf", "apple")
+    _pdf(tmp_path / "b.pdf", "apple", "apple")
+    decoder = object()
+    monkeypatch.setattr("core.deep_search.load_barcode_decoder", lambda: decoder)
+    monkeypatch.setattr("ui.deep_search_dialog.load_barcode_decoder", lambda: decoder)
+
+    def decode(page, used_decoder):
+        assert used_decoder is decoder
+        if Path(page.parent.name).name == "a.pdf":
+            return ()
+        if page.number == 1:
+            raise OSError("test decoder failed")
+        return ("apple " * 205,)
+
+    monkeypatch.setattr("core.deep_search._barcode_values", decode)
+    dialog = DeepSearchDialog(str(tmp_path))
+    try:
+        dialog.query.setText("apple")
+        dialog.barcodes.setChecked(True)
+        dialog._search()
+        deadline = time.monotonic() + 5
+        while dialog._task is not None and time.monotonic() < deadline:
+            qt_application.processEvents()
+            time.sleep(0.01)
+        assert dialog._task is None
+        assert "Finished with errors" in dialog.status.text()
+        assert not dialog._run_completed
+        assert dialog._store.hit_count() == 1
+        assert [hit.filename for hit in dialog._store.iter_hits()] == ["a.pdf"]
+        assert [issue.filename for issue in dialog._store.issues()] == ["b.pdf"]
+        assert "Barcode scan failed on page 2" in dialog._store.issues()[0].message
+        assert dialog.export_button.isEnabled()
+        target = export_html(dialog._store, tmp_path / "report.html", dialog._report_meta("All results"))
+        report = target.read_text(encoding="utf-8")
+        assert "Incomplete · see file errors" in report
+        assert "Barcode scan failed on page 2" in report
+    finally:
+        dialog.close()
+        deadline = time.monotonic() + 5
+        while dialog.background_task_count() and time.monotonic() < deadline:
+            qt_application.processEvents()
+            time.sleep(0.01)
+        assert dialog.background_task_count() == 0
+        dialog.close()
+        dialog.deleteLater()
 
 
 @pytest.mark.skipif(not hasattr(fitz.Page, "search_for_fuzzy"), reason="PyMuPDF 2.2 API")
@@ -77,7 +157,8 @@ def test_fuzzy_text_uses_native_matches_and_keeps_barcodes_literal(tmp_path, mon
         page.insert_text((72, 72), "Acc0unt Number")
         page.insert_text((72, 108), "投資成績", fontname="china-t")
         document.save(path)
-    monkeypatch.setattr("core.deep_search._barcode_values", lambda _page: ("Acc0unt Number", "Account Number"))
+    monkeypatch.setattr("core.deep_search.load_barcode_decoder", lambda: object())
+    monkeypatch.setattr("core.deep_search._barcode_values", lambda _page, _decoder: ("Acc0unt Number", "Account Number"))
     batches = []
     run = search_folder_detailed(tmp_path, "Account Number, 投資成果", True, True,
                                  on_batch=batches.append, fuzzy_text=True)
@@ -99,8 +180,6 @@ def test_fuzzy_text_uses_native_matches_and_keeps_barcodes_literal(tmp_path, mon
 
 
 def test_fuzzy_rejects_too_short_keyword_before_opening_files(tmp_path):
-    from core.tools import ToolError
-
     with pytest.raises(ToolError, match="at least two characters"):
         search_folder_detailed(tmp_path, "A", fuzzy_text=True, on_batch=lambda _: None)
 
@@ -284,6 +363,7 @@ def test_cancel_removes_unfinished_file_hits(tmp_path: Path) -> None:
         assert dialog._store.hit_count() == 1
         assert dialog.export_button.isEnabled()
         assert "partial results" in dialog.status.text()
+        assert dialog._report_meta("All results").status == "cancelled"
     finally:
         dialog.close()
         assert app is not None

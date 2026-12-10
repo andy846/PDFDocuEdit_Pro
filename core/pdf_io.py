@@ -115,6 +115,8 @@ def validate_pdf_file(
         if not source.is_file() or source.stat().st_size == 0:
             raise PdfValidationError("The generated PDF is empty or missing.")
         with fitz.open(source) as document:
+            if not document.is_pdf:
+                raise PdfValidationError("The generated file is not a PDF.")
             if document.needs_pass and (
                 not password or not document.authenticate(password)
             ):
@@ -143,6 +145,9 @@ def validate_pdf_file(
     except (PdfValidationError, TaskCancelled):
         raise
     except Exception as exc:
-        raise PdfValidationError(
-            f"The generated PDF could not be reopened: {exc}"
-        ) from exc
+        # MuPDF's open-failure traceback can retain a file handle on Windows.
+        # Release it before the caller attempts to delete the staging file.
+        message = f"The generated PDF could not be reopened: {exc}"
+    else:
+        return
+    raise PdfValidationError(message)

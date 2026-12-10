@@ -45,6 +45,51 @@ def test_selected_pages_keep_multiline_in_one_field_and_raw(tmp_path):
         assert store.rows()[0]["values"]["Code"] == "0000123\nSecond line"
 
 
+def test_multiple_regions_match_preview_workflow_and_export(tmp_path):
+    from workflow.extraction import ExtractionStore, extract_page, scan_pdf
+    from workflow.worker import dispatch
+
+    service = api()
+    source = tmp_path / "source.pdf"
+    spec = fixture_pdf(source)
+    spec.regions += [
+        replace(spec.regions[0], name="Clipped", width_mm=18, join_lines=False, format="digits"),
+        replace(spec.regions[0], name="Missing", x_mm=50, width_mm=10),
+    ]
+    with fitz.open(source) as pdf:
+        expected = {
+            region.name: extract_page(pdf[0], region)
+            for region in spec.regions
+        }
+    assert expected["Clipped"][0] != expected["Code"][0]
+    assert expected["Missing"] == ("", "", "Required field is empty")
+    quick_result = service.scan(source, spec, [0], tmp_path / "quick.sqlite")
+    full_result = scan_pdf(source, spec, tmp_path / "workflow.sqlite")
+    with service.QuickStore(quick_result.database) as quick, ExtractionStore(full_result.database) as workflow:
+        for cells in (quick.details(1), workflow.page(1)):
+            assert {c["field"]: (c["raw"], c["value"], c["issue"]) for c in cells} == expected
+        workflow.grouped([[page, page] for page in range(1, full_result.pages + 1)], spec)
+        assert workflow.values(1) == {name: cell[1] for name, cell in expected.items()}
+    preview = dispatch({
+        "operation": "preview", "source": str(source), "extraction": spec.to_dict(),
+        "page": 1, "target": str(tmp_path / "preview.png"), "raster": False,
+    }, None, lambda: False)
+    assert {c["field"]: (c["raw"], c["value"], c["issue"]) for c in preview["cells"]} == expected
+
+    output = tmp_path / "merged-fields.xlsx"
+    service.export(quick_result.database, source, spec, [0], output)
+    book = load_workbook(output)
+    try:
+        assert tuple(c.value for c in book["Data"][2][3:]) == tuple(c[1] or None for c in expected.values())
+        details = {
+            row[1]: tuple(row[column] or "" for column in (2, 3, 5))
+            for row in book["Details"].iter_rows(min_row=2, values_only=True)
+        }
+        assert details == expected
+    finally:
+        book.close()
+
+
 def test_mismatch_empty_and_invalid_values_keep_rows(tmp_path):
     service = api()
     source = tmp_path / "source.pdf"

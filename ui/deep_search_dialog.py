@@ -29,12 +29,13 @@ from PyQt6.QtWidgets import (
     QTextEdit,
 )
 
-from core.deep_search import SearchBatch, SearchFile, SearchHit, SearchIssue
+from core.deep_search import SearchBatch, SearchFile, SearchHit, SearchIssue, load_barcode_decoder
 from core.deep_search_runtime import SearchRuntime
 from core.diagnostics import log_failure
 from core.search_report import ReportMeta, export_html, export_report, export_text
 from core.search_results_store import SearchResultsStore
 from core.tasks import FunctionTask
+from core.tools import ToolError
 from dialogs.base import SortableTableWidget, ToolDialog, remember_save_directory, start_in_save_directory
 from styles.theme import get_color, get_colors
 from ui.combo_popup import WideComboBox
@@ -83,6 +84,7 @@ class DeepSearchDialog(ToolDialog):
         self._store = SearchResultsStore()
         self._hits_model = SearchHitsModel(self._store, self)
         self._run_completed = False
+        self._run_cancelled = False
         self._search_error = False
         self._run_elapsed = 0.0
         self._searched_at = ""
@@ -392,6 +394,13 @@ class DeepSearchDialog(ToolDialog):
         if not folder:
             self.status.setText("Choose a valid folder to search.")
             return
+        barcodes = self.barcodes.isChecked()
+        if barcodes:
+            try:
+                load_barcode_decoder()
+            except ToolError as exc:
+                self.status.setText(str(exc))
+                return
         if self._queries is not None and self._queries.task is not None:
             self.status.setText("Finishing result query…")
             return
@@ -415,9 +424,10 @@ class DeepSearchDialog(ToolDialog):
         self._run_query = query
         self._run_folder = folder
         self._run_subfolders = self.subfolders.isChecked()
-        self._run_barcodes = self.barcodes.isChecked()
+        self._run_barcodes = barcodes
         self._run_fuzzy_text = self.fuzzy_text.isChecked()
         self._run_completed = False
+        self._run_cancelled = False
         self._search_error = False
         self.search_button.setEnabled(False)
         self.clear_button.setEnabled(False)
@@ -592,7 +602,7 @@ class DeepSearchDialog(ToolDialog):
         self.table.setItem(row, 3, QTableWidgetItem(context))
 
     def _detailed_result(self, run) -> None:
-        self._run_completed = True
+        self._run_completed = run.files_processed == run.files_found and run.errors == 0
         self._total_files = run.files_found
         self._processed_files = run.files_processed
         self.keyword_filter.blockSignals(True)
@@ -625,6 +635,8 @@ class DeepSearchDialog(ToolDialog):
     def _complete_live_search(self):
         self._poll_timer.stop()
         was_cancelled = self._runtime.cancelled
+        self._run_cancelled = was_cancelled
+        self._run_completed = self._run_completed and not was_cancelled
         self._task = None
         self.pause_button.setText("Pause")
         self.pause_button.setEnabled(False)
@@ -645,8 +657,9 @@ class DeepSearchDialog(ToolDialog):
             self.status.setText("No PDF files were found in the folder.")
         else:
             self.progress.setValue(100)
+            outcome = "Finished with errors" if self._errors else "Completed"
             self.status.setText(
-                f"Completed in {self._run_elapsed:.2f} s · {self._processed_files} files scanned · "
+                f"{outcome} in {self._run_elapsed:.2f} s · {self._processed_files} files scanned · "
                 f"{len(self._results)} matching files · {pages} pages · "
                 f"{occurrences} occurrences · {len(self._errors)} errors")
         if not self._results and self._errors:
@@ -654,6 +667,8 @@ class DeepSearchDialog(ToolDialog):
 
     def _legacy_search_finished(self) -> None:
         was_cancelled = bool(self._task and self._task.is_cancelled())
+        self._run_cancelled = was_cancelled
+        self._run_completed = self._run_completed and not was_cancelled
         self._task = None
         self.search_button.setEnabled(True)
         self.clear_button.setEnabled(True)
@@ -1068,7 +1083,7 @@ class DeepSearchDialog(ToolDialog):
             self._searched_at or datetime.now().astimezone().isoformat(timespec="seconds"),
             self._run_elapsed, self._processed_files,
             self._total_files, self._run_subfolders, self._run_barcodes,
-            self._run_completed, scope, fuzzy_text=self._run_fuzzy_text,
+            self._run_completed, scope, fuzzy_text=self._run_fuzzy_text, cancelled=self._run_cancelled,
         )
 
     def reject(self) -> None:

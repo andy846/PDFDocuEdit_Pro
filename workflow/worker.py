@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 
 import pymupdf as fitz
 
+from composition.production.generator import check_cancel
 from composition.template.model import MM_TO_PT, CompositionError
 
 from .engine import execute, external_fields
-from .extraction import ExtractionSpec, ExtractionStore, extract_page
+from .extraction import ExtractionSpec, ExtractionStore, extract_regions
 from .model import WorkflowRun, WorkflowSpec
 from .registry import EXTRA_KINDS
 
@@ -156,9 +158,11 @@ def dispatch(request, progress, cancelled, emit_state=None, *, session=None):
             if request.get("raster",True):
                 pix=page.get_pixmap(matrix=fitz.Matrix(scale,scale),alpha=False)
                 pix.save(target)
+            regions=spec.regions if spec else []
+            results=extract_regions(page,regions,checkpoint=partial(check_cancel,cancelled))
             return {"validation_error":validation_error,"image":str(target),"width_mm":page.rect.width/MM_TO_PT,"height_mm":page.rect.height/MM_TO_PT,
                     "pages":pdf.page_count,"cells":[{"field":r.name,"raw":raw,"value":value,"issue":issue}
-                    for r in (spec.regions if spec else []) for raw,value,issue in [extract_page(page,r)]]}
+                    for r,(raw,value,issue) in zip(regions,results,strict=True)]}
     if operation=="review":
         with ExtractionStore(request["database"]) as store:
             spec=ExtractionSpec.from_dict(json.loads(store.metadata()["spec"]))

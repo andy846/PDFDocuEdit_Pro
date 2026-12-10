@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.comparison import compare_snapshots, manual_pair, snapshot_file, unpair
+from core.comparison import NEEDS_REVIEW, compare_snapshots, manual_pair, snapshot_file, unpair
 from core.diagnostics import log_failure
 from core.tasks import FunctionTask
 from ui.pdf_canvas import PdfCanvas
@@ -97,7 +97,7 @@ class ComparisonDialog(ResponsiveDialog):
         self.table.currentCellChanged.connect(self.show_pair)
         self.table.setColumnWidth(0, 65)
         self.table.setColumnWidth(1, 65)
-        self.table.setColumnWidth(2, 100)
+        self.table.setColumnWidth(2, 115)
         self.table.setMinimumWidth(250)
         split.addWidget(self.table)
         self.canvases, self.empty_labels = [], []
@@ -209,7 +209,7 @@ class ComparisonDialog(ResponsiveDialog):
             log_failure("Could not create comparison snapshots")
             self.status.setText(str(exc))
 
-    def run_comparison(self, data, revisions, pairs=None, source_b=None):
+    def run_comparison(self, data, revisions, pairs=None, source_b=None, *, review=frozenset()):
         if self._task is not None:
             return
         self._busy(True)
@@ -217,7 +217,7 @@ class ComparisonDialog(ResponsiveDialog):
         self.bar.setRange(0, 1000)
         self.bar.setValue(0)
         def work(progress, cancelled):
-            return compare_snapshots(*data, pairs=pairs, cancelled=cancelled,
+            return compare_snapshots(*data, pairs=pairs, review=review, cancelled=cancelled,
                                      progress=lambda n, total: progress(n, total, "Comparing"))
         task = FunctionTask(work, progress_argument="progress", cancel_argument="cancelled")
         self._task = task
@@ -255,8 +255,12 @@ class ComparisonDialog(ResponsiveDialog):
             self.table.blockSignals(False)
             self.table.selectRow(0)
             self.show_pair()
-            changed = sum(r.status != "Same" for r in results)
-            self.status.setText(f"{changed} changed page pairs • {len(results)} total pairs • Sources unchanged")
+            pending = sum(r.status == NEEDS_REVIEW for r in results)
+            changed = sum(r.status not in ("Same", NEEDS_REVIEW) for r in results)
+            summary = f"{changed} changed page pairs • {len(results) - pending} total pairs"
+            if pending:
+                summary += f" • {pending} page needs review" if pending == 1 else f" • {pending} pages need review"
+            self.status.setText(summary + " • Sources unchanged")
         except Exception:
             log_failure("Could not display comparison results")
             self.status.setText("Could not display the comparison results.")
@@ -298,11 +302,12 @@ class ComparisonDialog(ResponsiveDialog):
         if not 0 <= row < len(self.results):
             return
         item = self.results[row]
+        needs_review = item.status == NEEDS_REVIEW
         self._showing_pair = True
         for index, (canvas, empty, number) in enumerate(zip(self.canvases, self.empty_labels, (item.a, item.b), strict=True)):
             canvas.setVisible(number is not None)
             empty.setVisible(number is None)
-            empty.setText("No corresponding page")
+            empty.setText("Correspondence not established" if needs_review else "No corresponding page")
             if number is not None:
                 canvas.set_page(number)
                 if self.mode.currentIndex() == 0:
@@ -311,8 +316,13 @@ class ComparisonDialog(ResponsiveDialog):
                     regions = [r for t in item.text for r in (t.a_rects if index == 0 else t.b_rects)]
                 canvas.show_search_hits(number, [fitz.Rect(r) for r in regions])
         self._showing_pair = False
-        self.details.setPlainText("\n".join(f"{t.kind}: {t.before} → {t.after}" for t in item.text)
-                                  if item.has_text else "No text layer. Visual comparison only; OCR can be run separately.")
+        if needs_review:
+            detail = "Choose the corresponding page numbers and select Pair to compare them."
+        elif item.has_text:
+            detail = "\n".join(f"{t.kind}: {t.before} → {t.after}" for t in item.text)
+        else:
+            detail = "No text layer. Visual comparison only; OCR can be run separately."
+        self.details.setPlainText(detail)
 
     def next_difference(self, delta):
         if not self.results:
@@ -328,16 +338,33 @@ class ComparisonDialog(ResponsiveDialog):
         if not self.results:
             return
         try:
-            pairs = manual_pair([(r.a, r.b) for r in self.results], self.a_page.value()-1, self.b_page.value()-1)
-            self.run_comparison(self._bytes, self._revisions, pairs)
+            a, b = self.a_page.value() - 1, self.b_page.value() - 1
+            current = [(r.a, r.b) for r in self.results]
+            pairs = manual_pair(current, a, b)
+            review = self._review_rows()
+            for i, j in current:
+                if i is None or j is None:
+                    continue
+                if i == a and j != b:
+                    review.add((None, j))
+                elif j == b and i != a:
+                    review.add((i, None))
+            review.intersection_update(pairs)
+            self.run_comparison(self._bytes, self._revisions, pairs, review=review)
         except ValueError as exc:
             self.status.setText(str(exc))
 
     def unpair_selected(self):
         row = self.table.currentRow()
         if 0 <= row < len(self.results):
+            item = self.results[row]
+            if item.a is None or item.b is None:
+                return
             pairs = unpair([(r.a, r.b) for r in self.results], row)
-            self.run_comparison(self._bytes, self._revisions, pairs)
+            self.run_comparison(self._bytes, self._revisions, pairs, review=self._review_rows())
+
+    def _review_rows(self):
+        return {(r.a, r.b) for r in self.results if r.status == NEEDS_REVIEW}
 
     def reject(self):
         self.close()

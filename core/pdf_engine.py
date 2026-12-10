@@ -697,12 +697,14 @@ class PdfEngine:
             for index, entry in enumerate(plan)
         ):
             return
-        backup = doc.tobytes(garbage=0, deflate=False, clean=False, no_new_id=True)
+        backup = None if self._transaction_depth else doc.tobytes(
+            garbage=0, deflate=False, clean=False, no_new_id=True
+        )
         try:
             apply_plan_to_document(doc, plan)
-        except Exception as exc:
+        except BaseException as exc:
             log_failure('pdf_engine.apply_page_plan: fallback after failure', 10)
-            if self._transaction_depth:
+            if backup is None:
                 self._transaction_error = exc
                 raise
             self._restore_failed_mutation(backup, exc)

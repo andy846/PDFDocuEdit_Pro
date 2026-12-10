@@ -449,7 +449,7 @@ def test_merge_spreadsheets_preserves_numbers_ids_and_removes_blank_rows(
     assert rows == [
         ("Name", "Count", "Rate", "Identifier"),
         ("Alpha", 2, 3.5, "00123"),
-        ("Beta", -4, 1000.0, "A-01"),
+        ("Beta", -4, "1e3", "A-01"),
     ]
 
 

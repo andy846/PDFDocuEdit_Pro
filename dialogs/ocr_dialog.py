@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialogButtonBox,
     QFileDialog,
@@ -81,6 +82,13 @@ class OCRDialog(ResponsiveDialog):
         self.dpi.setSuffix(" DPI")
         form.addRow("Resolution", self.dpi)
 
+        self.skip_existing_text = QCheckBox("Skip pages with extractable text")
+        form.addRow(self.skip_existing_text)
+        self.skip_note = QLabel("Pages with both text and scanned images may still need OCR.")
+        self.skip_note.setWordWrap(True)
+        self.skip_note.setObjectName("secondary")
+        form.addRow(self.skip_note)
+
         output_row = QHBoxLayout()
         self.output = QLineEdit()
         output_row.addWidget(self.output, 1)
@@ -111,7 +119,10 @@ class OCRDialog(ResponsiveDialog):
 
     def _mode_changed(self) -> None:
         mode = self.mode.currentData()
-        suffix = ".pdf" if mode == OCRMode.SEARCHABLE_PDF else ".txt"
+        searchable = mode == OCRMode.SEARCHABLE_PDF
+        self.skip_existing_text.setVisible(searchable)
+        self.skip_note.setVisible(searchable)
+        suffix = ".pdf" if searchable else ".txt"
         current = Path(self.output.text()) if self.output.text().strip() else None
         if current is None or current.suffix.casefold() in {".pdf", ".txt"}:
             self.output.setText(str(self.source.with_name(f"{self.source.stem}_OCR{suffix}")))
@@ -151,7 +162,7 @@ class OCRDialog(ResponsiveDialog):
         suffix = ".pdf" if mode == OCRMode.SEARCHABLE_PDF else ".txt"
         if target.suffix.casefold() != suffix:
             target = target.with_suffix(suffix)
-        if target.resolve() == self.source.resolve():
+        if target.resolve() == self.source.resolve() or (target.exists() and target.samefile(self.source)):
             QMessageBox.warning(self, "OCR", "Choose a new file; the original cannot be replaced.")
             return
         overwrite = False
@@ -175,6 +186,7 @@ class OCRDialog(ResponsiveDialog):
             output_path=str(target),
             password=self.password,
             overwrite=overwrite,
+            skip_existing_text=mode == OCRMode.SEARCHABLE_PDF and self.skip_existing_text.isChecked(),
         )
         super().accept()
 

@@ -3,6 +3,8 @@ from pathlib import Path
 import pymupdf as fitz
 import pytest
 
+from core import pdf_engine
+from core.page_plan import PagePlanEntry
 from core.pdf_engine import PdfEngine, PdfEngineError
 from core.undo import UndoStack
 
@@ -83,6 +85,62 @@ def test_caught_engine_failure_poisons_transaction(document):
                 pass
     assert engine.document[0].rotation == 0
     assert not engine.is_modified
+    assert not stack.can_undo
+
+
+@pytest.mark.parametrize("structural,expected", [(False, 1), (True, 2)])
+def test_page_plan_reuses_transaction_rollback_snapshot(document, monkeypatch, structural, expected):
+    engine, stack, _ = document
+    live = engine.document
+    tobytes = fitz.Document.tobytes
+    serializations = []
+
+    def count(doc, *args, **kwargs):
+        if doc is live:
+            serializations.append(doc.page_count)
+        return tobytes(doc, *args, **kwargs)
+
+    monkeypatch.setattr(fitz.Document, "tobytes", count)
+    entries = [PagePlanEntry(str(i), "current", i, final_rotation=90 if i == 0 else 0) for i in range(3)]
+    if structural:
+        entries.insert(1, PagePlanEntry("copy", "current", 0))
+    with engine.mutation_transaction("Page plan"):
+        engine.apply_page_plan(entries)
+    assert len(serializations) == expected
+    assert stack.undo_descriptions() == ["Page plan"]
+    assert engine.revision == 1
+    assert engine.document[0].rotation == 90
+    if structural:
+        assert engine.document[1].get_text() == engine.document[0].get_text() == "Page 0\n"
+        assert engine.document[1].rotation == 0
+
+
+@pytest.mark.parametrize("mode", ["direct", "transaction", "caught"])
+def test_page_plan_partial_failure_preserves_page_state_and_history(document, monkeypatch, mode):
+    engine, stack, _ = document
+    engine.rotate_pages([0], 90)
+    state = (engine.revision, engine.is_modified, engine.document_id, engine._requires_full_save)
+    before = [(page.get_text(), page.rotation, page.cropbox) for page in engine.document]
+    plan = [PagePlanEntry("first", "current", 1)]
+
+    def fail(doc, _plan):
+        doc.delete_page(0)
+        doc[0].set_rotation(270)
+        raise RuntimeError("failure after page tree change")
+
+    monkeypatch.setattr(pdf_engine, "apply_plan_to_document", fail)
+    with pytest.raises(PdfEngineError, match="restored"):
+        if mode == "direct":
+            engine.apply_page_plan(plan)
+        else:
+            with engine.mutation_transaction("Failed page plan"):
+                if mode == "caught":
+                    with pytest.raises(RuntimeError, match="failure after"):
+                        engine.apply_page_plan(plan)
+                else:
+                    engine.apply_page_plan(plan)
+    assert [(page.get_text(), page.rotation, page.cropbox) for page in engine.document] == before
+    assert (engine.revision, engine.is_modified, engine.document_id, engine._requires_full_save) == state
     assert not stack.can_undo
 
 

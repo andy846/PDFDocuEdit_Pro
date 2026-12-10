@@ -1,7 +1,8 @@
 import fitz
 import pytest
 
-from core.comparison import compare_snapshots, manual_pair, snapshot_file, unpair
+from core import comparison
+from core.comparison import Feature, align_pages, compare_snapshots, manual_pair, snapshot_file, unpair
 from core.tasks import TaskCancelled
 
 
@@ -101,3 +102,173 @@ def test_workspace_async_and_stale():
 def test_manual_pair_across_unpaired_pages():
     result = manual_pair([(0, None), (1, None), (None, 0), (None, 1)], 0, 1)
     assert result == [(None, 0), (0, 1), (1, None)]
+
+
+def test_small_changed_run_uses_python_page_indices():
+    a = pdf(["Record one original", "Record two original", "Exact last page"])
+    b = pdf(["Record one revised", "Record two revised", "Exact last page"])
+    assert [(row.a, row.b, row.status) for row in compare_snapshots(a, b)] == [
+        (0, 0, "Modified"), (1, 1, "Modified"), (2, 2, "Same"),
+    ]
+
+
+def test_large_changed_run_aligns_mid_document_insertion_and_deletion(monkeypatch):
+    left = [f"Record {i:05d}\nOriginal revision" for i in range(510)]
+    right = [f"Record {i:05d}\nRevised content" for i in range(510)]
+    right.insert(270, "Inserted page")
+    a, b = pdf(left), pdf(right)
+    monkeypatch.setattr(comparison, "text_differences", lambda *_: ((), False))
+    monkeypatch.setattr(comparison, "visual_differences", lambda *_: ((), ()))
+
+    for old, new, side, status in ((a, b, "b", "Added"), (b, a, "a", "Deleted")):
+        results = compare_snapshots(old, new)
+        assert [(getattr(row, side), row.status) for row in results if row.a is None or row.b is None] == [(270, status)]
+        assert [(row.a, row.b) for row in results[271:274]] == (
+            [(270, 271), (271, 272), (272, 273)] if side == "b" else [(271, 270), (272, 271), (273, 272)]
+        )
+
+
+def test_repetitive_large_documents_skip_quadratic_exact_matching(monkeypatch):
+    blank = Feature("", "blank", b"", (595, 842))
+    anchor = Feature("", "separator", b"", (595, 842))
+    inserted = Feature("", "inserted", b"", (595, 842))
+    a = [blank] * 5000 + [anchor] + [blank] * 4999
+    b = a[:7500] + [inserted] + a[7500:]
+
+    def unexpected_matcher(*_args, **_kwargs):
+        pytest.fail("Repeated digests must bypass SequenceMatcher.")
+
+    monkeypatch.setattr(comparison.difflib, "SequenceMatcher", unexpected_matcher)
+    assert align_pages(a, a).pairs == [(i, i) for i in range(len(a))]
+    result = align_pages(a, b)
+    assert result.pairs[:5001] == [(i, i) for i in range(5001)]
+    assert sorted(i for i, _ in result.pairs if i is not None) == list(range(len(a)))
+    assert sorted(j for _, j in result.pairs if j is not None) == list(range(len(b)))
+    assert result.review == set(result.pairs[5001:])
+    assert all((i is None) != (j is None) for i, j in result.review)
+
+
+def test_long_ordered_unique_anchors_avoid_repeated_exact_matching(monkeypatch):
+    a, b = [], []
+    for i in range(6000):
+        anchor = Feature("", f"same-{i}", b"", ())
+        a.extend((anchor, Feature("", f"left-{i}", b"", ())))
+        b.extend((anchor, Feature("", f"right-{i}", b"", ())))
+
+    def unexpected_matcher(*_args, **_kwargs):
+        pytest.fail("Ordered unique matches should not rescan the exact candidates.")
+
+    monkeypatch.setattr(comparison.difflib, "SequenceMatcher", unexpected_matcher)
+    monkeypatch.setattr(comparison, "similarity", lambda *_: 0.95)
+    result = align_pages(a, b)
+    assert result.pairs == [(i, i) for i in range(12_000)]
+    assert not result.review
+
+
+def test_repetition_outside_a_small_bounded_gap_keeps_normal_pairing(monkeypatch):
+    monkeypatch.setattr(comparison, "ALIGNMENT_CELL_LIMIT", 4)
+    image = bytes(1024)
+    blank = Feature("", "blank", image, ())
+    first = Feature("", "exact-a", image, ())
+    last = Feature("", "exact-b", image, ())
+    left = [blank] * 3 + [first, Feature("Record amount 100", "old", image, ()), last]
+    right = [blank] * 3 + [first, Feature("Record amount 200", "new", image, ()), last]
+    result = align_pages(left, right)
+    assert result.pairs == [(i, i) for i in range(len(left))]
+    assert not result.review
+
+
+def test_large_changed_run_rejects_crossing_and_single_line_matches(monkeypatch):
+    def feature(digest, *lines):
+        return Feature("", digest, b"", (), lines)
+
+    monkeypatch.setattr(comparison, "ALIGNMENT_CELL_LIMIT", 2)
+    left = [
+        feature("a", "Document first", "First code"),
+        feature("b", "Document second", "Second code"),
+        feature("c", "An isolated match"),
+        feature("d", "Common boilerplate"),
+        feature("e", "Common boilerplate"),
+    ]
+    right = [
+        feature("x", "Document second", "Second code"),
+        feature("y", "Document first", "First code"),
+        feature("z", "An isolated match"),
+        feature("w", "Common boilerplate"),
+        feature("v", "Common boilerplate"),
+    ]
+    result = align_pages(left, right)
+    assert len(result.pairs) == len(result.review) == 10
+    assert all((i is None) != (j is None) for i, j in result.review)
+
+
+def test_cancellation_stops_large_alignment_inside_line_index(monkeypatch):
+    monkeypatch.setattr(comparison, "ALIGNMENT_CELL_LIMIT", 2)
+    left = [Feature("", f"left-{i}", b"", (), (f"Record {i:05d}",)) for i in range(30)]
+    right = [Feature("", f"right-{i}", b"", (), (f"Record {i:05d}",)) for i in range(30)]
+    checkpoints = iter([False] * 7 + [True])
+    with pytest.raises(TaskCancelled):
+        align_pages(left, right, cancelled=lambda: next(checkpoints))
+
+
+def test_large_scan_without_anchors_leaves_both_sides_available_for_review(monkeypatch):
+    monkeypatch.setattr(comparison, "ALIGNMENT_CELL_LIMIT", 2)
+    with fitz.open() as a, fitz.open() as b:
+        for i in range(3):
+            a.new_page().draw_rect(fitz.Rect(20, 20, 80, 50 + i * 20), fill=(0, 0, 0))
+            b.new_page().draw_circle(fitz.Point(120, 120), 15 + i * 20, fill=(0, 0, 0))
+        result = compare_snapshots(a.tobytes(), b.tobytes())
+    assert [(row.a, row.b) for row in result] == [
+        (0, None), (1, None), (2, None), (None, 0), (None, 1), (None, 2),
+    ]
+    assert all(row.status == "Needs review" and not (row.text or row.a_regions or row.b_regions) for row in result)
+
+
+def test_compare_dialog_keeps_unresolved_pages_after_manual_pairing(qt_application, monkeypatch):
+    import time
+
+    from PyQt6.QtTest import QTest
+
+    from dialogs.comparison_dialog import ComparisonDialog
+
+    a = pdf(["Original content", "Original content", "Exact last page"])
+    b = pdf(["Different content", "Different content", "Exact last page"])
+    monkeypatch.setattr(comparison, "ALIGNMENT_CELL_LIMIT", 2, raising=False)
+    dialog = ComparisonDialog(("A", lambda: a, lambda: 1), [("B", lambda: b, lambda: 1)])
+
+    def wait():
+        deadline = time.monotonic() + 8
+        while dialog._task is not None and time.monotonic() < deadline:
+            QTest.qWait(10)
+        assert dialog._task is None
+
+    try:
+        dialog.start_comparison()
+        wait()
+        assert [row.status for row in dialog.results] == ["Needs review"] * 4 + ["Same"]
+        assert "4 pages need review" in dialog.status.text()
+        assert dialog.table.item(0, 2).text() == "Needs review"
+        assert "Pair" in dialog.details.toPlainText()
+        assert "not established" in dialog.empty_labels[1].text()
+        dialog.next_difference(1)
+        assert dialog.table.currentRow() == 1
+
+        dialog.pair_pages()
+        wait()
+        assert [(row.a, row.b, row.status) for row in dialog.results] == [
+            (0, 0, "Modified"), (1, None, "Needs review"), (None, 1, "Needs review"), (2, 2, "Same"),
+        ]
+        dialog.b_page.setValue(2)
+        dialog.pair_pages()
+        wait()
+        assert [(row.a, row.b, row.status) for row in dialog.results] == [
+            (None, 0, "Needs review"), (0, 1, "Modified"), (1, None, "Needs review"), (2, 2, "Same"),
+        ]
+        dialog.table.selectRow(1)
+        dialog.unpair_selected()
+        wait()
+        assert [row.status for row in dialog.results] == ["Needs review", "Deleted", "Added", "Needs review", "Same"]
+    finally:
+        dialog.close()
+        wait()
+        dialog.close()

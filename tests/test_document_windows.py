@@ -100,6 +100,48 @@ def test_pair_focus_edit_and_undo_are_isolated(editor, tmp_path):
     assert editor.workspace.session_count() == 3
 
 
+def test_organizer_apply_is_one_undoable_edit_through_viewer(editor, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from PyQt6.QtWidgets import QDialog
+
+    from core.page_plan import PagePlanEntry
+
+    session, = documents(editor, tmp_path, count=1)
+    plan = [
+        PagePlanEntry("last", "current", 2, final_rotation=90),
+        PagePlanEntry("first", "current", 0, crop_box=(15, 20, 500, 750)),
+        PagePlanEntry("last-copy", "current", 2),
+    ]
+    dialog = SimpleNamespace(
+        page_plan=plan, protected_paths=set(), exec=lambda: QDialog.DialogCode.Accepted,
+    )
+    monkeypatch.setattr(viewer_module, "VisualOrganizerDialog", lambda *_: dialog)
+    editor.workspace.set_current_session(session)
+
+    def page_states(doc):
+        return [(page.get_text().strip(), page.rotation, tuple(page.cropbox)) for page in doc]
+
+    before = page_states(session.engine.document)
+    editor._organize_pages()
+    after = page_states(session.engine.document)
+    assert [state[:2] for state in after] == [
+        ("Document 0 page 2", 90), ("Document 0 page 0", 0), ("Document 0 page 2", 0),
+    ]
+    assert after[1][2] == (15, 20, 500, 750)
+    assert session.undo_stack.undo_descriptions() == ["Advanced Page Organizer"]
+
+    editor._undo()
+    assert session.canvas._doc is session.engine.document
+    assert page_states(session.engine.document) == before
+    editor._redo()
+    assert session.canvas._doc is session.engine.document
+    assert page_states(session.engine.document) == after
+    saved = session.engine.save_as(tmp_path / "organized.pdf")
+    with fitz.open(saved) as reopened:
+        assert page_states(reopened) == after
+
+
 def test_focus_changes_before_mouse_edit(editor, tmp_path):
     first, second, _ = documents(editor, tmp_path)
     editor._split_documents(first, second)

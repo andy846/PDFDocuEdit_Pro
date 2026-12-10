@@ -26,6 +26,13 @@ class ReportMeta:
     completed: bool
     scope: str
     fuzzy_text: bool = False
+    cancelled: bool = False
+
+    @property
+    def status(self) -> str:
+        if self.cancelled:
+            return "cancelled"
+        return "complete" if self.completed else "incomplete"
 
 
 def _safe_csv(value: object) -> str:
@@ -77,7 +84,9 @@ gap:8px;overflow-wrap:anywhere}.meta dt{font-weight:700}.meta dd{margin:0}.file{
 border-radius:0;padding:0 0 15px}header p{color:#596a7c}.panel,.file,.stat{box-shadow:none}a{color:inherit}}
 </style></head><body><main class="wrap"><header><h1>PDF Deep Search Report</h1>
 <p>Search results and source context</p></header>""")
-        state = "Complete" if meta.completed else "Incomplete · search cancelled"
+        state = meta.status.capitalize()
+        if meta.status == "incomplete" and issues:
+            state += " · see file errors"
         output.write(f"<p><span class='badge{' warning' if not meta.completed else ''}'>"
                      f"{state}</span> <span class='badge'>{html.escape(meta.scope)}</span></p>")
         output.write("<section class='stats'>")
@@ -134,7 +143,7 @@ def export_csv(store: SearchResultsStore, target: str | Path, meta: ReportMeta,
         extra_columns = ["Matched text", "Edit distance"] if meta.fuzzy_text else []
         writer.writerow(["Record type", "File name", "Path", "Page", "Keyword",
                          "Source", "Context", "Error", "Search status", "Export scope", *extra_columns])
-        status = "complete" if meta.completed else "incomplete"
+        status = meta.status
         for hit in store.iter_hits(paths, keyword, source):
             extra = [_safe_csv(hit.context), hit.edit_distance] if hit.edit_distance is not None else ["", ""]
             writer.writerow(["match", _safe_csv(hit.filename), _safe_csv(hit.path),
@@ -153,7 +162,7 @@ def export_text(store: SearchResultsStore, target: str | Path, meta: ReportMeta,
     destination = Path(target)
     hits, files, pages = store.counts(paths, keyword, source)
     with destination.open("w", encoding="utf-8") as output:
-        output.write(f"PDF Deep Search Report\nStatus: {'Complete' if meta.completed else 'Incomplete'}\n"
+        output.write(f"PDF Deep Search Report\nStatus: {meta.status.capitalize()}\n"
                      f"Scope: {meta.scope}\nKeywords: {meta.query}\nFolder: {meta.folder}\n"
                      f"Searched at: {meta.searched_at}\nFiles scanned: "
                      f"{meta.processed_files}/{meta.total_files}\n"

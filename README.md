@@ -1,8 +1,17 @@
-# PDFDocuEdit Pro V3.33.0
+# PDFDocuEdit Pro V3.34.0
 
 > Windows 日常開發／實測固定使用 `D:\Python_Project\PDFdocuEdit_Pro` 及 `.venv-dev`；啟動請用 `scripts\launch_dev.cmd`。[開發位置、環境及回退說明](docs/DEVELOPMENT_WORKSPACE.md)。
 
 **PDF Editing & Print Production Suite** — PDF Workspace 支援 PDF 編輯，Document Designer 支援 Mail Merge、PDF 套印及可覆核的生產工作流。Windows 版加入獨立 AFP Studio。文件及客戶資料在本機處理。
+
+## v3.34.0 — 選區抽取、OCR 及 Merge PDF 來源覆核
+
+- **Extract Text Region** 同 Visual Workflow **Extract Regions** 共用逐頁分析，各選區沿用原有文字邊界同欄位規則。
+- **OCR → Create searchable PDF** 加入 **Skip pages with extractable text**。預設處理所有所選頁面。OCR 逐頁清理暫存影像，完成後列出處理及略過頁數。
+- **Merge PDFs → Advanced → Strict source verification** 用 SHA-256 綁定覆核嘅來源內容同頁範圍，輸出前再次核對。來源有變動時停止並保留舊輸出。
+- **Compare PDFs** 改善大文件插刪頁配對，不確定嘅頁面列為 **Needs review**。**Advanced Page Organizer** 減少套用計劃時嘅重複文件備份。
+- Office 轉檔先驗證新 PDF，試算表合併保留同名欄同長編號，Deep Search 會報告條碼解碼錯誤。
+- Windows x64 Managed Launcher 可用 **Check for Updates** 升級。[發布說明](docs/RELEASE_NOTES_3.34.0.md)
 
 ## v3.33.0 — Batch Redaction 工作台及 Deep Search
 

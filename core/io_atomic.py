@@ -19,7 +19,8 @@ def atomic_output(
     Write and validate inside the scope. Exceptions retain the old destination.
     This is replacement atomicity, not a power-loss durability guarantee.
     """
-    target = Path(output_path).expanduser().resolve()
+    requested = Path(output_path).expanduser()
+    target = requested.parent.resolve() / requested.name
     target.parent.mkdir(parents=True, exist_ok=True)
     handle, temp_name = tempfile.mkstemp(
         prefix=f".{target.stem}-", suffix=target.suffix if suffix is None else suffix,

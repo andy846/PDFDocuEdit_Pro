@@ -5,7 +5,7 @@ from pathlib import Path
 
 import fitz
 from PyQt6.QtCore import QSettings, Qt
-from PyQt6.QtWidgets import QApplication, QDialog
+from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from dialogs.barcode_dialogs import BarcodeResultsDialog, BarcodeScanDialog
 from dialogs.batch_print_dialog import BatchPrintDialog
@@ -94,6 +94,27 @@ def test_spreadsheet_merge_uses_legacy_defaults() -> None:
     ]
     dialog.deleteLater()
     app.processEvents()
+
+
+def test_spreadsheet_dialog_requires_overwrite_confirmation(qt_application, tmp_path, monkeypatch):
+    source = tmp_path / "source.csv"
+    target = tmp_path / "merged.csv"
+    source.write_text("Header\nValue\n", encoding="utf-8")
+    target.write_text("Existing\n", encoding="utf-8")
+    responses = iter([QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Yes])
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: next(responses))
+    dialog = SpreadsheetMergeDialog()
+    dialog.input_folder.setText(str(tmp_path))
+    dialog.output.setText(str(target))
+    try:
+        dialog._validate()
+        assert dialog.details is None
+        dialog._validate()
+        assert dialog.details["paths"] == [str(source)]
+        assert dialog.details["overwrite"] is True
+    finally:
+        dialog.close()
+        dialog.deleteLater()
 
 
 def test_security_dialogs_normalize_extensions_and_block_open_source(

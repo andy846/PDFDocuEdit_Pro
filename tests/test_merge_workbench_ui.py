@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import copy
+import errno
+import hashlib
+import json
+import os
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import fitz
 import pytest
@@ -48,6 +53,14 @@ def select(page, rows):
         model.select(page.model.index(row, 0), QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
     if rows:
         model.setCurrentIndex(page.model.index(rows[0], 0), QItemSelectionModel.SelectionFlag.NoUpdate)
+
+
+def show_review_preview(page, row):
+    select(page, [row])
+    page.preview_mode.setCurrentIndex(0)
+    page.narrow_tabs.setCurrentIndex(1)
+    wait_until(lambda: page.preview_panel.isVisible() and page.shown_entry == page.entries[row]["id"]
+               and not page.preview_timer.isActive() and page.preview_task is None and bool(page.preview.scene().items()))
 
 
 def test_natural_order_multiselect_page_selection_and_undo(window, tmp_path):
@@ -303,6 +316,223 @@ def test_source_change_requires_explicit_confirmation_and_invalid_ranges_repair(
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
     page.confirm_sources()
     assert page.generate_button.isEnabled() and page.total_pages == 4
+
+
+def test_strict_merge_reviews_the_previewed_bytes_and_rechecks_replacement(window, tmp_path, monkeypatch):
+    import ui.merge_workspace as module
+
+    path = source(tmp_path / "sourcea.pdf")
+    replacement = source(tmp_path / "sourceb.pdf")
+    original = path.read_bytes()
+    modified = replacement.read_bytes()
+    assert len(original) == len(modified)
+    seen_preview = []
+    render = module.render_merge_page
+
+    def record_preview(path, *args, **kwargs):
+        seen_preview.append(Path(path))
+        return render(path, *args, **kwargs)
+
+    monkeypatch.setattr(module, "render_merge_page", record_preview)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    window._merge_pdfs()
+    page = window._merge_workspace
+    assert not page.strict_source_integrity.isChecked()
+    page.strict_source_integrity.setChecked(True)
+    page.add_paths([str(path)])
+    ready(page)
+    assert page.entries[0]["status"] == "Needs review"
+    assert not page.generate_button.isEnabled()
+    show_review_preview(page, 0)
+    reviewed_copy = seen_preview[-1]
+    assert reviewed_copy != path and reviewed_copy.read_bytes() == original
+    page.confirm_sources()
+    assert page.generate_button.isEnabled()
+
+    page.range_mode.setCurrentIndex(1)
+    page.range_edit.setText("1,3")
+    page.apply_selection()
+    assert not page.generate_button.isEnabled()
+    page.confirm_sources()
+    page.undo.undo()
+    assert not page.generate_button.isEnabled()
+    page.confirm_sources()
+    saved = tmp_path / "strict.pdmerge"
+    assert page.save_list(path=saved)
+    wait_until(lambda: not page.saving)
+    raw = json.loads(saved.read_text(encoding="utf-8"))
+    assert raw["merge_version"] == 2
+    assert raw["items"][0]["approved_source_sha256"] == hashlib.sha256(original).hexdigest()
+    assert reviewed_copy.name not in saved.read_text(encoding="utf-8")
+    page.open_list(path=saved)
+    wait_until(lambda: not page.busy_state)
+    ready(page)
+    assert page.strict_source_integrity.isChecked()
+    assert page.entries[0]["status"] == "Needs review" and not page.generate_button.isEnabled()
+    show_review_preview(page, 0)
+    page.confirm_sources()
+
+    stat = path.stat()
+    path.write_bytes(modified)
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    output = tmp_path / "merged.pdf"
+    output.write_bytes(b"previous result")
+    page.output_edit.setText(str(output))
+    page.generate()
+    wait_until(lambda: not page.busy_state)
+    ready(page)
+    assert page.entries[0]["status"] == "Needs review" and not page.generate_button.isEnabled()
+    assert output.read_bytes() == b"previous result"
+    show_review_preview(page, 0)
+    page.confirm_sources()
+    page.generate()
+    wait_until(lambda: not page.busy_state and page.result is not None)
+    with fitz.open(output) as pdf:
+        assert pdf[0].get_text().strip() == "sourceb page 1"
+    assert not reviewed_copy.exists()
+
+
+def test_mode_switch_discards_a_pending_verified_preview(window, tmp_path, monkeypatch):
+    import ui.merge_workspace as module
+
+    path = source(tmp_path / "source.pdf")
+    capture = module.capture_verified_merge_source
+    started, release = threading.Event(), threading.Event()
+    copies = []
+
+    def slow_capture(*args, **kwargs):
+        kwargs.pop("is_cancelled", None)
+        result = capture(*args, **kwargs)
+        copies.append(result.path)
+        started.set()
+        assert release.wait(10)
+        return result
+
+    monkeypatch.setattr(module, "capture_verified_merge_source", slow_capture)
+    window._merge_pdfs()
+    page = window._merge_workspace
+    page.strict_source_integrity.setChecked(True)
+    page.add_paths([str(path)])
+    try:
+        wait_until(started.is_set)
+        page.strict_source_integrity.setChecked(False)
+    finally:
+        release.set()
+    ready(page)
+    assert page.entries[0]["status"] == "Ready"
+    assert page.generate_button.isEnabled()
+    assert all(not snapshot.exists() for snapshot in copies)
+    assert not page.review_sources and not page.review_approvals
+
+
+def test_strict_merge_waits_for_each_current_preview_before_confirmation(window, tmp_path, monkeypatch):
+    import ui.merge_workspace as module
+
+    first, second = [source(tmp_path / f"source-{index}.pdf") for index in range(2)]
+    second_bytes = second.read_bytes()
+    render = module.render_merge_page
+    rendering, release = threading.Event(), threading.Event()
+
+    def delay_second_preview(path, *args, **kwargs):
+        if Path(path).read_bytes() == second_bytes:
+            rendering.set()
+            assert release.wait(10)
+        return render(path, *args, **kwargs)
+
+    monkeypatch.setattr(module, "render_merge_page", delay_second_preview)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    window._merge_pdfs()
+    page = window._merge_workspace
+    page.strict_source_integrity.setChecked(True)
+    page.add_paths([str(first), str(second)])
+    ready(page)
+    show_review_preview(page, 0)
+    try:
+        # The focused row has been displayed, but the other selected source has not.
+        select(page, [0, 1])
+        page.confirm_sources()
+        assert all(e["status"] == "Needs review" for e in page.entries)
+        select(page, [1])
+        assert not page.preview.scene().items()
+        wait_until(rendering.is_set)
+        page.confirm_sources()
+        assert page.entries[1]["status"] == "Needs review"
+    finally:
+        release.set()
+    show_review_preview(page, 1)
+    select(page, [0, 1])
+    page.confirm_sources()
+    assert page.generate_button.isEnabled()
+
+
+def test_strict_review_scratch_failure_marks_source_unavailable_and_advances_queue(window, tmp_path, monkeypatch):
+    import ui.merge_workspace as module
+
+    paths = [source(tmp_path / f"source-{index}.pdf") for index in range(2)]
+    create_directory = module.tempfile.TemporaryDirectory
+    failed = False
+
+    def fail_once(*args, **kwargs):
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise OSError(errno.ENOSPC, "disk full")
+        return create_directory(*args, **kwargs)
+
+    monkeypatch.setattr(module, "tempfile", SimpleNamespace(TemporaryDirectory=fail_once))
+    window._merge_pdfs()
+    page = window._merge_workspace
+    page.strict_source_integrity.setChecked(True)
+    page.add_paths([str(path) for path in paths])
+    page.check_timer.stop()
+    try:
+        page.check_next()
+    except OSError:
+        pytest.fail("Scratch allocation error escaped the review queue")
+    ready(page)
+    assert page.entries[0]["status"] == "Unavailable"
+    assert "disk full" in page.entries[0]["error"]
+    assert page.entries[1]["status"] == "Needs review"
+    select(page, [0])
+    page.recheck_selected()
+    ready(page)
+    assert page.entries[0]["status"] == "Needs review"
+
+
+def test_strict_merge_late_cancel_still_reports_committed_output(window, tmp_path, monkeypatch):
+    import ui.merge_workspace as module
+
+    path = source(tmp_path / "source.pdf")
+    window._merge_pdfs()
+    page = window._merge_workspace
+    page.strict_source_integrity.setChecked(True)
+    page.add_paths([str(path)])
+    ready(page)
+    show_review_preview(page, 0)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    page.confirm_sources()
+    output = tmp_path / "merged.pdf"
+    page.output_edit.setText(str(output))
+    merge = module.merge_pdf_items
+    committed, release = threading.Event(), threading.Event()
+
+    def hold_after_commit(*args, **kwargs):
+        result = merge(*args, **kwargs)
+        committed.set()
+        assert release.wait(10)
+        return result
+
+    monkeypatch.setattr(module, "merge_pdf_items", hold_after_commit)
+    page.generate()
+    try:
+        wait_until(committed.is_set)
+        page.cancel_job()
+    finally:
+        release.set()
+    wait_until(lambda: not page.busy_state)
+    assert page.result and page.result.page_count == 5
+    assert page.result.output_path == output
+    assert page.message.text().startswith("Merged")
 
 
 def test_toolbar_undo_and_text_edit_protection_and_save_close(window, tmp_path, monkeypatch):

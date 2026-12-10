@@ -5,13 +5,19 @@ import difflib
 import hashlib
 import re
 import unicodedata
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
+from itertools import chain, pairwise
 
 import cv2
 import numpy as np
 import pymupdf as fitz
 
 from core.tasks import TaskCancelled
+
+ALIGNMENT_CELL_LIMIT = 250_000
+NEEDS_REVIEW = "Needs review"
+PagePair = tuple[int | None, int | None]
 
 
 @dataclass(frozen=True)
@@ -40,6 +46,13 @@ class Feature:
     digest: str
     image: bytes
     size: tuple
+    lines: tuple[str, ...] = ()
+
+
+@dataclass
+class PageAlignment:
+    pairs: list[PagePair] = field(default_factory=list)
+    review: set[PagePair] = field(default_factory=set)
 
 
 def check_cancel(cancelled):
@@ -60,14 +73,19 @@ def features(doc, cancelled, progress, offset=0, total=None):
     result = []
     for number, page in enumerate(doc):
         check_cancel(cancelled)
-        text = unicodedata.normalize("NFC", " ".join(page.get_text().split()))
+        raw_text = unicodedata.normalize("NFC", page.get_text())
+        text = " ".join(raw_text.split())
+        lines = [" ".join(line.split()) for line in raw_text.splitlines()]
+        eligible = [line for line in lines if 8 <= len(line) <= 160 and any(ch.isalnum() for ch in line)]
+        if len(eligible) > 32:
+            eligible = eligible[:16] + eligible[-16:]
         pix = page.get_pixmap(matrix=fitz.Matrix(64 / max(page.rect.width, page.rect.height),
                                                 64 / max(page.rect.width, page.rect.height)), colorspace=fitz.csGRAY)
         matrix = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
         image = cv2.resize(matrix, (32, 32), interpolation=cv2.INTER_AREA).tobytes()
         size = (round(page.rect.width, 2), round(page.rect.height, 2))
         digest = hashlib.sha256(text.encode("utf-8") + pix.samples + repr(size).encode()).hexdigest()
-        result.append(Feature(text, digest, image, size))
+        result.append(Feature(text, digest, image, size, tuple(eligible)))
         progress(offset + number + 1, total or doc.page_count)
     return result
 
@@ -83,50 +101,151 @@ def similarity(left, right):
     return visual
 
 
-def align_pages(a, b, cancelled=lambda: False):
-    """Exact anchors plus bounded monotonic alignment of changed runs."""
-    matcher = difflib.SequenceMatcher(None, [f.digest for f in a], [f.digest for f in b], autojunk=False)
-    pairs = []
-    for tag, a0, a1, b0, b1 in matcher.get_opcodes():
+def _ordered_anchors(candidates):
+    """Keep anchors that do not cross any other candidate."""
+    pairs = sorted(candidates)
+    rising = set()
+    largest = -1
+    for pair in pairs:
+        if pair[1] > largest:
+            rising.add(pair)
+            largest = pair[1]
+    smallest = float("inf")
+    result = []
+    for pair in reversed(pairs):
+        if pair[1] < smallest:
+            smallest = pair[1]
+            if pair in rising:
+                result.append(pair)
+    return list(reversed(result))
+
+
+def _anchor_opcodes(a0, a1, b0, b1, anchors):
+    for i, j in chain(anchors, ((a1, b1),)):
+        if i != a0 or j != b0:
+            tag = "insert" if i == a0 else "delete" if j == b0 else "replace"
+            yield tag, a0, i, b0, j
+        if i < a1:
+            yield "equal", i, i + 1, j, j + 1
+        a0, b0 = i + 1, j + 1
+
+
+def _unique_lines(features, start, stop, cancelled):
+    owners = {}
+    for i in range(start, stop):
         check_cancel(cancelled)
-        if tag == "equal":
-            pairs.extend(zip(range(a0, a1), range(b0, b1), strict=True))
-        elif tag == "delete":
-            pairs.extend((i, None) for i in range(a0, a1))
-        elif tag == "insert":
-            pairs.extend((None, j) for j in range(b0, b1))
-        else:
-            n, m = a1 - a0, b1 - b0
-            # Keep memory bounded for entirely unrelated, very large documents.
-            if n * m > 250_000:
-                pairs.extend((a0 + i if i < n else None, b0 + i if i < m else None)
-                             for i in range(max(n, m)))
-                continue
-            costs = np.empty((n + 1, m + 1), dtype=np.float32)
-            moves = np.zeros((n + 1, m + 1), dtype=np.uint8)
-            costs[:, 0] = np.arange(n + 1) * .65
-            costs[0, :] = np.arange(m + 1) * .65
-            moves[1:, 0] = 1
-            moves[0, 1:] = 2
-            for i in range(1, n + 1):
+        for line in set(features[i].lines):
+            owners[line] = None if line in owners else i
+    return {line: page for line, page in owners.items() if page is not None}
+
+
+def _line_anchors(a, b, a0, a1, b0, b1, cancelled):
+    left = _unique_lines(a, a0, a1, cancelled)
+    right = _unique_lines(b, b0, b1, cancelled)
+    counts = Counter((i, right[line]) for line, i in left.items() if line in right)
+    partners_a = Counter(i for i, _ in counts)
+    partners_b = Counter(j for _, j in counts)
+    ordered = _ordered_anchors(pair for pair in counts if partners_a[pair[0]] == partners_b[pair[1]] == 1)
+    available = set(ordered)
+    return [
+        (i, j) for i, j in ordered
+        if counts[i, j] >= 2 or (i - 1, j - 1) in available or (i + 1, j + 1) in available
+    ]
+
+
+def _append_run(alignment, tag, a0, a1, b0, b1):
+    if tag == "equal":
+        alignment.pairs.extend(zip(range(a0, a1), range(b0, b1), strict=True))
+        return
+    singles = [(i, None) for i in range(a0, a1)] + [(None, j) for j in range(b0, b1)]
+    alignment.pairs.extend(singles)
+    if tag == "replace":
+        alignment.review.update(singles)
+
+
+def _small_changed_run(a, b, a0, a1, b0, b1, cancelled):
+    n, m = a1 - a0, b1 - b0
+    costs = np.empty((n + 1, m + 1), dtype=np.float32)
+    moves = np.zeros((n + 1, m + 1), dtype=np.uint8)
+    costs[:, 0] = np.arange(n + 1) * .65
+    costs[0, :] = np.arange(m + 1) * .65
+    moves[1:, 0] = 1
+    moves[0, 1:] = 2
+    for i in range(1, n + 1):
+        check_cancel(cancelled)
+        for j in range(1, m + 1):
+            if j % 32 == 0:
                 check_cancel(cancelled)
-                for j in range(1, m + 1):
-                    if j % 32 == 0:
-                        check_cancel(cancelled)
-                    score = similarity(a[a0 + i - 1], b[b0 + j - 1])
-                    options = (costs[i-1, j-1] + (1 - score) * 1.5,
-                               costs[i-1, j] + .65, costs[i, j-1] + .65)
-                    move = min(range(3), key=options.__getitem__)
-                    costs[i, j], moves[i, j] = options[move], move
-            chunk, i, j = [], n, m
-            while i or j:
-                move = moves[i, j]
-                chunk.append((a0 + i - 1 if move != 2 else None,
-                              b0 + j - 1 if move != 1 else None))
-                i -= move != 2
-                j -= move != 1
-            pairs.extend(reversed(chunk))
-    return list(pairs)
+            score = similarity(a[a0 + i - 1], b[b0 + j - 1])
+            options = (costs[i-1, j-1] + (1 - score) * 1.5,
+                       costs[i-1, j] + .65, costs[i, j-1] + .65)
+            move = min(range(3), key=options.__getitem__)
+            costs[i, j], moves[i, j] = options[move], move
+    chunk, i, j = [], n, m
+    while i or j:
+        move = int(moves[i, j])
+        chunk.append((a0 + i - 1 if move != 2 else None,
+                      b0 + j - 1 if move != 1 else None))
+        i -= move != 2
+        j -= move != 1
+    return reversed(chunk)
+
+
+def _exact_runs(left, right):
+    left_counts, right_counts = Counter(left), Counter(right)
+    common = left_counts.keys() & right_counts.keys()
+    candidates = sum(left_counts[digest] * right_counts[digest] for digest in common)
+    repetitive = candidates > ALIGNMENT_CELL_LIMIT
+    if repetitive or candidates == len(common):
+        unique_right = {digest: j for j, digest in enumerate(right) if right_counts[digest] == 1}
+        anchors = [
+            (i, unique_right[digest]) for i, digest in enumerate(left)
+            if left_counts[digest] == 1 and digest in unique_right
+        ]
+        if repetitive:
+            return True, _anchor_opcodes(0, len(left), 0, len(right), _ordered_anchors(anchors))
+        # SequenceMatcher rescans the remaining suffix after each exact block.
+        # Ordered one-to-one candidates already give the same complete alignment.
+        if all(j < next_j for (_, j), (_, next_j) in pairwise(anchors)):
+            return False, _anchor_opcodes(0, len(left), 0, len(right), anchors)
+    return False, difflib.SequenceMatcher(None, left, right, autojunk=False).get_opcodes()
+
+
+def _unique_bounded_gap(left, right, a0, a1, b0, b1):
+    # In the repetitive path an interior gap is bracketed by two unique
+    # exact anchors. It can use the normal solver if it has no local repeats.
+    return (
+        0 < a0 < a1 < len(left) and 0 < b0 < b1 < len(right)
+        and len(set(left[a0:a1])) == a1 - a0
+        and len(set(right[b0:b1])) == b1 - b0
+    )
+
+
+def align_pages(a, b, cancelled=lambda: False) -> PageAlignment:
+    """Align page order and retain unmatched pages when the evidence is ambiguous."""
+    check_cancel(cancelled)
+    left, right = [f.digest for f in a], [f.digest for f in b]
+    if left == right:
+        return PageAlignment([(i, i) for i in range(len(left))])
+
+    repetitive, opcodes = _exact_runs(left, right)
+    alignment = PageAlignment()
+    for tag, a0, a1, b0, b1 in opcodes:
+        check_cancel(cancelled)
+        if tag != "replace":
+            _append_run(alignment, tag, a0, a1, b0, b1)
+        elif repetitive and a1 - a0 == b1 - b0 and left[a0:a1] == right[b0:b1]:
+            _append_run(alignment, "equal", a0, a1, b0, b1)
+        elif (a1 - a0) * (b1 - b0) <= ALIGNMENT_CELL_LIMIT and (
+            not repetitive or _unique_bounded_gap(left, right, a0, a1, b0, b1)
+        ):
+            alignment.pairs.extend(_small_changed_run(a, b, a0, a1, b0, b1, cancelled))
+        else:
+            anchors = _line_anchors(a, b, a0, a1, b0, b1, cancelled)
+            for run in _anchor_opcodes(a0, a1, b0, b1, anchors):
+                check_cancel(cancelled)
+                _append_run(alignment, *run)
+    return alignment
 
 
 def manual_pair(pairs, a, b):
@@ -223,18 +342,21 @@ def visual_differences(left, right, dpi=96):
     return mapped(left), mapped(right)
 
 
-def compare_snapshots(a_bytes, b_bytes, *, pairs=None, cancelled=lambda: False, progress=lambda n, total: None):
+def compare_snapshots(a_bytes, b_bytes, *, pairs=None, review=frozenset(),
+                      cancelled=lambda: False, progress=lambda n, total: None):
     with fitz.open(stream=a_bytes, filetype="pdf") as a, fitz.open(stream=b_bytes, filetype="pdf") as b:
         if pairs is None:
             total = a.page_count + b.page_count
             fa = features(a, cancelled, progress, total=total)
             fb = features(b, cancelled, progress, offset=a.page_count, total=total)
-            pairs = align_pages(fa, fb, cancelled)
+            alignment = align_pages(fa, fb, cancelled)
+            pairs, review = alignment.pairs, alignment.review
         results = []
         for index, (i, j) in enumerate(pairs):
             check_cancel(cancelled)
             if i is None or j is None:
-                results.append(PageDifference(i, j, "Added" if i is None else "Deleted"))
+                status = "Added" if i is None else "Deleted"
+                results.append(PageDifference(i, j, NEEDS_REVIEW if (i, j) in review else status))
             else:
                 text, has_text = text_differences(a[i], b[j])
                 check_cancel(cancelled)

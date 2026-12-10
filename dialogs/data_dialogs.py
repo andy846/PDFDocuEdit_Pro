@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QRadioButton,
     QSpinBox,
@@ -46,7 +47,7 @@ def _folder_picker(edit: QLineEdit, title: str) -> QWidget:
     return container
 
 
-def _save_picker(edit: QLineEdit, title: str, filter_: str) -> QWidget:
+def _save_picker(edit: QLineEdit, title: str, filter_: str, *, confirm_on_submit: bool = False) -> QWidget:
     container = QWidget()
     row = QHBoxLayout(container)
     row.setContentsMargins(0, 0, 0, 0)
@@ -60,7 +61,8 @@ def _save_picker(edit: QLineEdit, title: str, filter_: str) -> QWidget:
             if current and Path(current).is_absolute()
             else start_in_save_directory(container, Path(current).name or "output")
         )
-        value, _ = QFileDialog.getSaveFileName(container, title, start, filter_)
+        options = QFileDialog.Option.DontConfirmOverwrite if confirm_on_submit else QFileDialog.Option(0)
+        value, _ = QFileDialog.getSaveFileName(container, title, start, filter_, options=options)
         if value:
             remember_save_directory(container, value)
             edit.setText(value)
@@ -140,7 +142,8 @@ class SpreadsheetMergeDialog(ToolDialog):
         self.recursive = QCheckBox("Include subfolders")
         self.recursive.setChecked(True)
         form.addRow("", self.recursive)
-        form.addRow("Output file", _save_picker(self.output, "Save merged data", "Excel (*.xlsx);;CSV (*.csv)"))
+        form.addRow("Output file", _save_picker(self.output, "Save merged data", "Excel (*.xlsx);;CSV (*.csv)",
+                                                confirm_on_submit=True))
         self._root.addWidget(io)
 
         formats = QGroupBox("File formats")
@@ -219,9 +222,20 @@ class SpreadsheetMergeDialog(ToolDialog):
             return
         if output.suffix.lower() not in {".csv", ".xlsx"}:
             output = output.with_suffix(".xlsx")
-        paths = [path for path in paths if path.resolve() != output.resolve()]
+        output = output.parent.resolve() / output.name
+        paths = [path for path in paths if path.parent.resolve() / path.name != output]
         if not paths:
             self.show_error("The output file cannot also be the only input file.")
+            return
+        overwrite = output.exists()
+        if overwrite and not output.is_file():
+            self.show_error("Choose a file for the merge output.")
+            return
+        if overwrite and QMessageBox.question(
+            self, "Replace merged output?", f"{output.name} already exists. Replace it?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        ) != QMessageBox.StandardButton.Yes:
             return
         self.details = {
             "paths": [str(path) for path in paths],
@@ -230,5 +244,6 @@ class SpreadsheetMergeDialog(ToolDialog):
             "exclude_keywords": [value.strip() for value in self.keywords.text().split(",") if value.strip()],
             "first_cell_only": self.first_cell.isChecked(),
             "encoding": str(self.encoding.currentData()),
+            "overwrite": overwrite,
         }
         self.accept()

@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import tempfile
 import uuid
 from bisect import bisect_right
 from collections import OrderedDict, deque
+from dataclasses import replace
 from pathlib import Path
 
 import pymupdf as fitz
@@ -15,6 +17,7 @@ from PyQt6.QtCore import (
     QAbstractTableModel,
     QItemSelectionModel,
     QMimeData,
+    QSignalBlocker,
     Qt,
     QThreadPool,
     QTimer,
@@ -50,9 +53,12 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from core.errors import ToolError
 from core.merge import (
     MergeItem,
+    MergeSourceChanged,
     MergeSpec,
+    capture_verified_merge_source,
     export_merge_map,
     inspect_merge_source,
     load_merge_list,
@@ -260,11 +266,18 @@ class MergeWorkspace(QWidget):
         self.metadata_task = None
         self.preview_task = None
         self.pending_checks = deque()
+        self.check_requests = {}
+        self.review_directory = None
+        self.review_sources = {}
+        self.review_approvals = {}
+        self.previewed_revisions = {}
+        self.retired_review_paths = set()
         self.preview_generation = 0
         self.preview_cache = OrderedDict()
         self.positions = {}
         self.view_states = {}
         self.shown_entry = None
+        self.shown_review = None
         self.directories = []
         self.model = MergeModel(self)
         self.pool = QThreadPool(self)
@@ -479,13 +492,21 @@ class MergeWorkspace(QWidget):
         root.addLayout(output)
         self.compact = QCheckBox("Deep compression (slower; output may not become smaller)")
         self.compact.toggled.connect(self.options_changed)
+        self.strict_source_integrity = QCheckBox("Strict source verification")
+        self.strict_source_integrity.setToolTip(
+            "Review local source copies and verify the approved file contents before merging."
+        )
+        self.strict_source_integrity.toggled.connect(self.strict_mode_changed)
         advanced = QToolButton()
         advanced.setText("Output options")
         advanced.setCheckable(True)
         advanced.toggled.connect(self.compact.setVisible)
+        advanced.toggled.connect(self.strict_source_integrity.setVisible)
         self.compact.hide()
+        self.strict_source_integrity.hide()
         output.addWidget(advanced)
         root.addWidget(self.compact)
+        root.addWidget(self.strict_source_integrity)
         footer = QHBoxLayout()
         self.summary = QLabel()
         self.summary.setWordWrap(True)
@@ -558,11 +579,25 @@ class MergeWorkspace(QWidget):
         focused_id = current["id"] if current else None
         # New metadata supersedes cached command snapshots after undo/redo.
         current = {entry["id"]: entry for entry in self.entries}
+        remaining_paths = {entry["id"]: entry["path"] for entry in entries}
+        for entry_id, old in current.items():
+            if remaining_paths.get(entry_id) != old["path"]:
+                self.check_requests.pop(entry_id, None)
+                self.review_approvals.pop(entry_id, None)
+                self.retire_review_source(entry_id)
         for entry in entries:
             if entry["id"] in current and entry["path"] == current[entry["id"]]["path"]:
-                for key in ("identity", "status", "error", "review_required"):
-                    if key in current[entry["id"]]:
-                        entry[key] = copy.deepcopy(current[entry["id"]][key])
+                old = current[entry["id"]]
+                for key in ("identity", "status", "error", "review_required", "approved_source_sha256"):
+                    if key in old:
+                        entry[key] = copy.deepcopy(old[key])
+                    else:
+                        entry.pop(key, None)
+                if entry["selection"] != old["selection"]:
+                    self.review_approvals.pop(entry["id"], None)
+                    if self.strict_source_integrity.isChecked() and entry["status"] == "Ready":
+                        entry["status"] = "Needs review"
+                        entry["error"] = "Page selection changed. Choose Confirm source / page selection."
             elif entry["id"] not in self.capture_entries and entry["status"] != "Capturing":
                 entry["status"] = "Checking"
             if entry["status"] == "Capturing" and entry["id"] not in self.capture_entries:
@@ -580,16 +615,56 @@ class MergeWorkspace(QWidget):
         self.selection_changed()
 
     def queue_checks(self, force=False):
-        queued = {item["id"] for item in self.pending_checks}
-        if self.metadata_task:
-            queued.add(self.metadata_task.entry_id)
+        if self.stopped:
+            return
+        strict = self.strict_source_integrity.isChecked()
         for entry in self.entries:
-            if (force or entry["status"] == "Checking") and entry["id"] not in queued:
+            entry_id = entry["id"]
+            if force and entry["status"] != "Capturing":
                 entry["status"] = "Checking"
-                self.pending_checks.append(copy.deepcopy(entry))
+                self.check_requests.pop(entry_id, None)
+            if entry["status"] == "Checking" and entry_id not in self.check_requests:
+                token = object()
+                self.check_requests[entry_id] = token
+                self.pending_checks.append((copy.deepcopy(entry), token, strict))
         self.check_timer.start(0)
 
-    def launch(self, function, *args, ready=None, failed=None, finished=None, **kwargs):
+    def strict_mode_changed(self, *_):
+        self.reset_review_sources()
+        self.queue_checks(force=True)
+        self.options_changed()
+        self.selection_changed()
+
+    def reset_review_sources(self):
+        self.check_requests.clear()
+        self.pending_checks.clear()
+        if self.metadata_task is not None:
+            self.metadata_task.cancel()
+        self.review_approvals.clear()
+        for entry_id in tuple(self.review_sources):
+            self.retire_review_source(entry_id)
+
+    def retire_review_source(self, entry_id):
+        self.previewed_revisions.pop(entry_id, None)
+        if self.shown_review and self.shown_review[0] == entry_id:
+            self.clear_review_preview()
+        source = self.review_sources.pop(entry_id, None)
+        if source:
+            self.retired_review_paths.add(source.path)
+            self.prune_review_sources()
+
+    def prune_review_sources(self):
+        # A running preview can still hold the replaced copy open on Windows.
+        if self.preview_task is not None:
+            return
+        for path in tuple(self.retired_review_paths):
+            try:
+                path.unlink(missing_ok=True)
+            except PermissionError:
+                continue
+            self.retired_review_paths.discard(path)
+
+    def launch(self, function, *args, ready=None, failed=None, finished=None, batch=None, cancelled=None, **kwargs):
         task = FunctionTask(function, *args, **kwargs)
         self.workers.add(task)
         if ready:
@@ -601,6 +676,10 @@ class MergeWorkspace(QWidget):
                 except Exception as error:
                     (failed or self.error)(str(error))
             task.signals.result.connect(received)
+        if batch:
+            task.signals.batch.connect(lambda result: batch(result) if not self.stopped else None)
+        if cancelled:
+            task.signals.cancelled.connect(lambda: cancelled() if not self.stopped else None)
         task.signals.error.connect(lambda error: (failed or self.error)(error) if not self.stopped else None)
         def ended():
             self.workers.discard(task)
@@ -616,30 +695,65 @@ class MergeWorkspace(QWidget):
         if self.stopped or self.metadata_task:
             return
         while self.pending_checks:
-            entry = self.pending_checks.popleft()
-            if any(e["id"] == entry["id"] and e["path"] == entry["path"] for e in self.entries):
+            entry, token, strict = self.pending_checks.popleft()
+            if self.check_requests.get(entry["id"]) is token:
                 break
         else:
             return
-        def inspect():
+        def inspect(is_cancelled=None):
+            if strict:
+                return capture_verified_merge_source(
+                    entry["path"], directory, expected_sha256=entry.get("digest"), is_cancelled=is_cancelled,
+                )
             identity = inspect_merge_source(entry["path"])
             if entry.get("digest"):
-                import hashlib
                 with open(entry["path"], "rb") as stream:
                     if hashlib.file_digest(stream, "sha256").hexdigest() != entry["digest"]:
                         raise ValueError("Saved snapshot digest mismatch. Restore the original assets.")
             return identity
-        def ready(identity):
-            self.source_checked(entry, identity)
+
+        def dispose(result):
+            if strict:
+                result.path.unlink(missing_ok=True)
+
+        def ready(result):
+            if self.check_requests.get(entry["id"]) is not token:
+                dispose(result)
+                return
+            if strict:
+                self.retire_review_source(entry["id"])
+                self.review_sources[entry["id"]] = result
+                self.source_checked(entry, result.identity, verified=result)
+            else:
+                self.source_checked(entry, result)
+
         def failed(error):
-            self.source_checked(entry, None, error)
+            if self.check_requests.get(entry["id"]) is token:
+                self.review_approvals.pop(entry["id"], None)
+                self.retire_review_source(entry["id"])
+                self.source_checked(entry, None, error)
+
         def finished():
             self.metadata_task = None
-            self.check_timer.start(0)
-        self.metadata_task = self.launch(inspect, ready=ready, failed=failed, finished=finished)
-        self.metadata_task.entry_id = entry["id"]
+            if self.check_requests.get(entry["id"]) is token:
+                self.check_requests.pop(entry["id"], None)
+            if not self.stopped:
+                self.check_timer.start(0)
 
-    def source_checked(self, requested, identity, error=""):
+        if strict and self.review_directory is None:
+            try:
+                self.review_directory = tempfile.TemporaryDirectory(prefix="pdfdocuedit-merge-review-")
+            except OSError as error:
+                failed(f"Cannot create temporary storage for source review. {error}")
+                finished()
+                return
+        directory = self.review_directory.name if strict else None
+        self.metadata_task = self.launch(
+            inspect, ready=ready, failed=failed, finished=finished,
+            cancel_argument="is_cancelled", discard_result=dispose,
+        )
+
+    def source_checked(self, requested, identity, error="", *, verified=None):
         for entry in self.entries:
             if entry["id"] != requested["id"] or entry["path"] != requested["path"]:
                 continue
@@ -650,6 +764,20 @@ class MergeWorkspace(QWidget):
             entry["error"] = error or ("Source changed. Review pages and choose Confirm source." if entry["review_required"] else "")
             if identity:
                 entry["identity"] = identity
+            if verified is not None:
+                approval = (entry["path"], entry["selection"], verified.sha256)
+                approved = self.review_approvals.get(entry["id"]) == approval
+                if not approved:
+                    self.review_approvals.pop(entry["id"], None)
+                    previous = entry.get("approved_source_sha256")
+                    entry["status"] = "Needs review"
+                    entry["error"] = (
+                        "Source contents changed. Review the verified preview and choose Confirm source."
+                        if previous and previous != verified.sha256
+                        else "Review the verified preview and choose Confirm source / page selection."
+                    )
+                else:
+                    entry["status"], entry["error"], entry["review_required"] = "Ready", "", False
             self.refresh_summary()
             self.selection_changed()
             break
@@ -664,6 +792,8 @@ class MergeWorkspace(QWidget):
             try:
                 if entry["status"] != "Ready":
                     raise ValueError(entry["error"])
+                if self.strict_source_integrity.isChecked() and not self.reviewed_digest(entry):
+                    raise ValueError("Confirm the verified source and page selection.")
                 pages = strict_pages(entry["selection"], entry["identity"]["pages"])
                 entry["selected_count"] = len(pages)
                 if known:
@@ -776,7 +906,8 @@ class MergeWorkspace(QWidget):
             pdf_mode.setEnabled(False)
         session.tab_widget.setEnabled(False)
         def ready(detail):
-            self.source_checked(entry, detail)
+            if not self.strict_source_integrity.isChecked():
+                self.source_checked(entry, detail)
         def finished():
             self.capture_count -= 1
             if self.capture_count == 0:
@@ -869,15 +1000,19 @@ class MergeWorkspace(QWidget):
             return
         ids = set(self.selected_ids())
         for entry in self.entries:
-            if entry["id"] in ids:
+            if entry["id"] in ids and entry["status"] != "Capturing":
+                self.check_requests.pop(entry["id"], None)
                 entry["status"] = "Checking"
         self.queue_checks()
         self.refresh_summary()
+        self.selection_changed()
 
     def confirm_sources(self):
         if self.busy_state or self.saving or self.stopped:
             return
         ids = set(self.selected_ids())
+        strict = self.strict_source_integrity.isChecked()
+        review = []
         for entry in self.entries:
             if entry["id"] in ids and entry["status"] == "Needs review":
                 try:
@@ -885,15 +1020,38 @@ class MergeWorkspace(QWidget):
                 except Exception as error:
                     self.error(str(error)+" Choose All pages or correct the custom range, then confirm again.")
                     return
+                source = self.review_sources.get(entry["id"]) if strict else None
+                if strict and source is None:
+                    self.error("Recheck the source to obtain a verified preview first.")
+                    return
+                if source is not None and self.previewed_revisions.get(entry["id"]) != source.sha256:
+                    self.error(f"Display the verified Source preview for {entry['label']} before confirming."
+                               " In a narrow window, open Preview & pages.")
+                    return
+                review.append((entry, source))
+        if not review:
+            return
         if QMessageBox.question(self, "Confirm sources", "Use the checked source revisions and selected pages?") != QMessageBox.StandardButton.Yes:
             return
-        for entry in self.entries:
-            if entry["id"] in ids and entry["status"] == "Needs review":
-                entry["status"], entry["error"] = "Ready", ""
-                entry["review_required"] = False
+        current = {entry["id"]: entry for entry in self.entries}
+        for entry, source in review:
+            if (current.get(entry["id"]) is not entry or entry["status"] != "Needs review"
+                    or source is not self.review_sources.get(entry["id"])):
+                continue
+            entry["status"], entry["error"] = "Ready", ""
+            entry["review_required"] = False
+            if source is not None:
+                entry["approved_source_sha256"] = source.sha256
+                self.review_approvals[entry["id"]] = (entry["path"], entry["selection"], source.sha256)
         self.undo.resetClean()
         self.refresh_summary()
         self.schedule_preview()
+
+    def reviewed_digest(self, entry):
+        source = self.review_sources.get(entry["id"])
+        if source and self.review_approvals.get(entry["id"]) == (entry["path"], entry["selection"], source.sha256):
+            return source.sha256
+        return None
 
     def locate_source(self):
         if self.busy_state or self.saving or self.stopped:
@@ -908,6 +1066,7 @@ class MergeWorkspace(QWidget):
             entry = next(e for e in after if e["id"] == ids[0])
             entry.update(path=os.path.abspath(path), status="Checking", error="", snapshot=False)
             entry.pop("digest", None)
+            entry.pop("approved_source_sha256", None)
             self.commit(after, "Locate PDF source")
 
     def selection_changed(self, *_):
@@ -961,11 +1120,26 @@ class MergeWorkspace(QWidget):
 
     def schedule_preview(self, *_):
         if hasattr(self, "preview_timer") and not self.stopped:
+            if self.strict_source_integrity.isChecked() and self.preview.scene().items():
+                try:
+                    requested = self.preview_source()
+                except (IndexError, ToolError):
+                    requested = None
+                entry_id = requested[0]["id"] if requested else None
+                source = self.review_sources.get(entry_id)
+                if source is None or self.shown_review != (entry_id, source.sha256):
+                    self.clear_review_preview()
             self.preview_generation += 1
             self.preview_timer.start()
 
+    def clear_review_preview(self):
+        self.shown_review = None
+        self.preview.scene().clear()
+        self.preview_label.setText("Preparing verified preview…")
+
     def request_preview(self):
-        if self.stopped:
+        strict = self.strict_source_integrity.isChecked()
+        if self.stopped or (strict and not self.preview_panel.isVisible()):
             return
         generation = self.preview_generation
         try:
@@ -989,10 +1163,22 @@ class MergeWorkspace(QWidget):
             (f" · Output page {self.page_number.value()}" if self.preview_mode.currentIndex() == 1 else " · Included" if selected else " · Excluded"))
         width = max(400, int(self.preview.viewport().width()*self.devicePixelRatioF()))
         height = max(600, int(self.preview.viewport().height()*self.devicePixelRatioF()))
-        key = (entry["path"], entry["identity"].get("mtime_ns"), page, width, height)
+        revision = None
+        if strict:
+            verified = self.review_sources.get(entry["id"])
+            if verified is None:
+                self.preview_label.setText("Waiting for verified source")
+                self.preview.scene().clear()
+                return
+            render_path = str(verified.path)
+            revision = verified.sha256
+            key = (entry["path"], revision, page, width, height)
+        else:
+            render_path = entry["path"]
+            key = (render_path, entry["identity"].get("mtime_ns"), page, width, height)
         if key in self.preview_cache:
             self.preview_cache.move_to_end(key)
-            self.show_preview_image(entry["id"], self.preview_cache[key])
+            self.show_preview_image(entry["id"], self.preview_cache[key], revision)
             return
         if self.preview_task:
             self.preview_task.cancel()
@@ -1007,14 +1193,15 @@ class MergeWorkspace(QWidget):
             self.preview_cache[key] = image
             while len(self.preview_cache) > 6:
                 self.preview_cache.popitem(last=False)
-            self.show_preview_image(entry["id"], image)
+            self.show_preview_image(entry["id"], image, revision)
         def finished():
             self.preview_task = None
-        self.preview_task = self.launch(render_merge_page, entry["path"], page, width, height,
+            self.prune_review_sources()
+        self.preview_task = self.launch(render_merge_page, render_path, page, width, height,
             ready=ready, failed=lambda error: self.error(error) if generation == self.preview_generation else None,
             finished=finished, cancel_argument="is_cancelled")
 
-    def show_preview_image(self, entry_id, image):
+    def show_preview_image(self, entry_id, image, revision=None):
         changed = self.shown_entry != entry_id
         state = self.view_states.get(entry_id) if changed else None
         if state:
@@ -1028,6 +1215,9 @@ class MergeWorkspace(QWidget):
             self.preview.horizontalScrollBar().setValue(state[3])
             self.preview.verticalScrollBar().setValue(state[4])
         self.shown_entry = entry_id
+        self.shown_review = (entry_id, revision) if revision else None
+        if revision and self.preview_panel.isVisible():
+            self.previewed_revisions[entry_id] = revision
 
     def choose_output(self):
         path, _ = QFileDialog.getSaveFileName(self, "Merged PDF destination", self.output_edit.text() or "merged.pdf", "PDF (*.pdf)")
@@ -1055,30 +1245,63 @@ class MergeWorkspace(QWidget):
         if source_key(str(target)) in {source_key(p) for p in protected+[e["path"] for e in self.entries]}:
             self.error("Output cannot replace a source or an open PDF.")
             return
+        strict = self.strict_source_integrity.isChecked()
         items = [MergeItem(e["path"], strict_pages(e["selection"], e["identity"]["pages"]), e["id"],
-                           copy.deepcopy(e["identity"]), e["label"]) for e in self.entries]
-        spec = MergeSpec(items, str(target), self.compact.isChecked(), protected)
+                           copy.deepcopy(e["identity"]), e["label"],
+                           source_sha256=self.reviewed_digest(e) if strict else None) for e in self.entries]
+        spec = MergeSpec(items, str(target), self.compact.isChecked(), protected, strict_source_integrity=strict)
         self.result = None
         self.results_row.hide()
         self.error("Checking sources and output destination…")
-        def run(progress=None, is_cancelled=None):
-            return merge_pdf_items(spec, progress, is_cancelled)
+        def run(overwrite, progress=None, is_cancelled=None, on_commit=None):
+            try:
+                result = merge_pdf_items(replace(spec, overwrite=overwrite), progress, is_cancelled)
+            except MergeSourceChanged as error:
+                return error.item_id, str(error)
+            on_commit(result)
+            return None
+
+        def checked_result(source_failure):
+            if source_failure is not None:
+                self.merge_source_changed(*source_failure)
+
+        def merge_cancelled():
+            if self.result is None:
+                self.error("Cancelled. Merge list retained; no new output published.")
+
         # Existing output check is background; GUI never stats a disconnected UNC.
         def checked(exists):
             if exists and QMessageBox.question(self, "Replace output", "Replace the existing output PDF?\nSources will remain unchanged.") != QMessageBox.StandardButton.Yes:
                 self.production_task = None
                 self.set_busy(False)
                 return
-            self.production_task = self.launch(run, ready=self.generated, finished=self.production_finished,
-                progress_argument="progress", cancel_argument="is_cancelled")
+            self.production_task = self.launch(
+                run, exists, ready=checked_result, finished=self.production_finished,
+                batch=self.generated, cancelled=merge_cancelled, batch_argument="on_commit",
+                progress_argument="progress", cancel_argument="is_cancelled",
+            )
             self.production_task.signals.progress.connect(self.show_progress)
-            self.production_task.signals.cancelled.connect(lambda: self.error("Cancelled. Merge list retained; no new output published."))
         self.set_busy(True)
         def precheck_finished():
             if self.production_task is precheck:
                 self.production_finished()
-        precheck = self.launch(target.exists, ready=checked, failed=self.error, finished=precheck_finished)
+        precheck = self.launch(target.exists, ready=checked, failed=self.error, finished=precheck_finished,
+                               cancelled=merge_cancelled)
         self.production_task = precheck
+
+    def merge_source_changed(self, item_id, message):
+        failed = next((entry for entry in self.entries if entry["id"] == item_id), None)
+        if failed:
+            for entry in self.entries:
+                if source_key(entry["path"]) == source_key(failed["path"]):
+                    self.review_approvals.pop(entry["id"], None)
+                    self.check_requests.pop(entry["id"], None)
+                    self.retire_review_source(entry["id"])
+                    entry["status"], entry["error"] = "Checking", message
+            self.queue_checks()
+            self.refresh_summary()
+            self.selection_changed()
+        self.error(message)
 
     def show_progress(self, done, total, message):
         self.progress.setRange(0, total)
@@ -1106,6 +1329,7 @@ class MergeWorkspace(QWidget):
             button.setEnabled(not busy)
         self.output_edit.setEnabled(not busy)
         self.compact.setEnabled(not busy)
+        self.strict_source_integrity.setEnabled(not busy)
         self.range_mode.setEnabled(not busy)
         self.range_edit.setEnabled(not busy and self.range_mode.currentIndex() == 1)
         self.progress.setVisible(busy)
@@ -1164,18 +1388,26 @@ class MergeWorkspace(QWidget):
         path = Path(path)
         if path.suffix.casefold() != ".pdmerge":
             path = Path(str(path)+".pdmerge")
-        if any(e["snapshot"] and e["status"] != "Ready" for e in self.entries):
+        strict = self.strict_source_integrity.isChecked()
+        if any(e["snapshot"] and e["status"] != "Ready" and e["id"] not in self.review_sources for e in self.entries):
             self.error("Finish capturing/checking snapshot sources before saving.")
             return False
         # Run asset copy/save off the GUI; closing after Save completes via request_close.
         state = copy.deepcopy(self.entries)
+        persisted = copy.deepcopy(state)
+        for entry in persisted:
+            entry.pop("approved_source_sha256", None)
+            digest = self.reviewed_digest(entry) if strict and entry["status"] == "Ready" else None
+            if digest:
+                entry["approved_source_sha256"] = digest
         index = self.undo.index()
         output, compact = self.output_edit.text(), self.compact.isChecked()
         self.saving = True
         self.activityChanged.emit(self.busy_state)
         def ready(saved):
             self.list_path = saved
-            if index == self.undo.index() and state == self.entries and output == self.output_edit.text() and compact == self.compact.isChecked():
+            if (index == self.undo.index() and state == self.entries and output == self.output_edit.text()
+                    and compact == self.compact.isChecked() and strict == self.strict_source_integrity.isChecked()):
                 self.undo.setClean()
             self.error(f"Merge list saved: {saved.name}")
         def finished():
@@ -1185,7 +1417,8 @@ class MergeWorkspace(QWidget):
             self._after_save = None
             if callback and self.undo.isClean():
                 QTimer.singleShot(0, callback)
-        self.launch(save_merge_list, path, state, output, compact, ready=ready, finished=finished)
+        self.launch(save_merge_list, path, persisted, output, compact, strict_source_integrity=strict,
+                    ready=ready, finished=finished)
         return True
 
     def confirm_discard(self, after_save=None):
@@ -1210,6 +1443,9 @@ class MergeWorkspace(QWidget):
         if not self.confirm_discard(after_save=self.new_list):
             return
         self.list_path = None
+        self.reset_review_sources()
+        with QSignalBlocker(self.strict_source_integrity):
+            self.strict_source_integrity.setChecked(False)
         self.apply_entries([])
         self.undo.clear()
         self.undo.setClean()
@@ -1227,7 +1463,10 @@ class MergeWorkspace(QWidget):
             return
         def ready(raw):
             self.list_path = Path(path)
-            self.entries = []
+            self.reset_review_sources()
+            self.apply_entries([])
+            with QSignalBlocker(self.strict_source_integrity):
+                self.strict_source_integrity.setChecked(raw.get("strict_source_integrity", False))
             self.apply_entries(raw["items"])
             self._loading_options = True
             self.output_edit.setText(raw["output_path"])
@@ -1262,12 +1501,20 @@ class MergeWorkspace(QWidget):
         self.check_timer.stop()
         self.preview_timer.stop()
         self.pending_checks.clear()
+        self.check_requests.clear()
         for worker in list(self.workers):
             worker.cancel()
         if not self.workers:
             self.cleanup()
 
     def cleanup(self):
+        if self.review_directory:
+            self.review_directory.cleanup()
+            self.review_directory = None
+        self.review_sources.clear()
+        self.review_approvals.clear()
+        self.previewed_revisions.clear()
+        self.retired_review_paths.clear()
         for directory in self.directories:
             directory.cleanup()
         self.directories.clear()
@@ -1277,6 +1524,13 @@ class MergeWorkspace(QWidget):
         if self.narrow_tabs.isVisible():
             self.list_panel.setVisible(index == 0)
             self.preview_panel.setVisible(index == 1)
+            if index == 1 and self.strict_source_integrity.isChecked():
+                self.schedule_preview()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.strict_source_integrity.isChecked():
+            self.schedule_preview()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

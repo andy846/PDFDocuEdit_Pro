@@ -77,6 +77,114 @@ def test_region_coordinates_rotation_crop_and_size_mismatch(tmp_path,rotation):
         assert "size differs" in extract_page(page,region)[2]
 
 
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+@pytest.mark.parametrize("crop", [False, True])
+def test_shared_region_replay_matches_per_region_text(rotation, crop, monkeypatch):
+    from workflow.extraction import extract_regions
+
+    with fitz.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        page.insert_text((40, 55), "Label: synthetic 0123")
+        page.insert_text((40, 75), "Second line       Right column")
+        page.insert_text((190, 100), "財務 報告", fontname="china-t")
+        page.insert_text((42, 125), "Scanned text layer", render_mode=3)
+        page.add_freetext_annot(fitz.Rect(37, 140, 180, 169), "Annotation text")
+        if crop:
+            page.set_cropbox(fitz.Rect(5, 6, 390, 480))
+        page.set_rotation(rotation)
+        # Sweep a clip edge through the same word at different character bounds.
+        clips = [
+            fitz.Rect(30, 30, 95 + i, 90) for i in range(39)
+        ] + [
+            fitz.Rect(30, 30, 190, 130), fitz.Rect(175, 78, 250, 115),
+            fitz.Rect(35, 105, 160, 170), fitz.Rect(260, 260, 300, 310),
+        ]
+        regions = []
+        for index, clip in enumerate(clips):
+            box = clip * page.rotation_matrix
+            regions.append(Region(
+                name=f"Field_{index}", x_mm=box.x0 / MM_TO_PT, y_mm=box.y0 / MM_TO_PT,
+                width_mm=box.width / MM_TO_PT, height_mm=box.height / MM_TO_PT,
+                page_width_mm=page.rect.width / MM_TO_PT, page_height_mm=page.rect.height / MM_TO_PT,
+                remove_label="Label: ", join_lines=bool(index % 2), format="digits" if index % 3 == 0 else "text",
+            ))
+        regions.append(Region(name="Mismatch"))
+        expected = [extract_page(page, region) for region in regions]
+        assert any(raw.startswith("Label: synthe") and "synthetic" not in raw for raw, _, _ in expected)
+        assert any("財務" in raw for raw, _, _ in expected)
+        assert any(raw == "" and issue == "Required field is empty" for raw, _, issue in expected)
+
+        display_calls = []
+        legacy_calls = []
+        original = fitz.Page.get_displaylist
+        original_textpage = fitz.Page.get_textpage
+
+        def record_displaylist(page, *args, **kwargs):
+            display_calls.append((page.rotation, args, kwargs))
+            return original(page, *args, **kwargs)
+
+        def record_textpage(page, *args, **kwargs):
+            legacy_calls.append(page.rotation)
+            return original_textpage(page, *args, **kwargs)
+
+        monkeypatch.setattr(fitz.Page, "get_displaylist", record_displaylist)
+        monkeypatch.setattr(fitz.Page, "get_textpage", record_textpage)
+        assert list(extract_regions(page, regions)) == expected
+        assert page.rotation == rotation
+        if fitz.VersionBind == "2.2":
+            assert len(display_calls) == 1 and display_calls[0][0] == 0
+            assert not legacy_calls
+        else:
+            assert not display_calls
+            assert len(legacy_calls) == len(clips)
+
+
+@pytest.mark.parametrize("failure", ["capture", "replay"])
+def test_shared_region_replay_failure_falls_back_and_checks_cancellation(monkeypatch, failure):
+    from workflow import extraction
+
+    with fitz.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((60, 65), "Account: 00001")
+        page.set_rotation(90)
+        region = Region(
+            name="Field", x_mm=0, y_mm=0, width_mm=page.rect.width / MM_TO_PT,
+            height_mm=page.rect.height / MM_TO_PT, page_width_mm=page.rect.width / MM_TO_PT,
+            page_height_mm=page.rect.height / MM_TO_PT, remove_label="Account: ",
+        )
+        expected = extract_page(page, region)
+        calls = []
+
+        def broken_display(page, **_):
+            calls.append("capture")
+            assert page.rotation == 0
+            raise RuntimeError("Display list unavailable")
+
+        def broken_replay(*_):
+            calls.append("replay")
+            raise fitz.mupdf.FzErrorArgument("Text device unavailable")
+
+        if failure == "capture":
+            monkeypatch.setattr(fitz.Page, "get_displaylist", broken_display)
+        else:
+            monkeypatch.setattr(extraction, "_replay_region", broken_replay)
+        assert list(extraction.extract_regions(page, [region])) == [expected]
+        assert not calls
+        assert list(extraction.extract_regions(page, [region] * 3)) == [expected] * 3
+        assert calls == ([failure] if fitz.VersionBind == "2.2" else [])
+        assert page.rotation == 90
+
+        checkpoints = []
+
+        def checkpoint():
+            checkpoints.append(None)
+            if len(checkpoints) == 2:
+                raise JobCancelled("Cancelled")
+
+        with pytest.raises(JobCancelled):
+            list(extraction.extract_regions(page, [region] * 3, checkpoint=checkpoint))
+
+
 def test_scopes_consistency_and_audited_corrections(tmp_path):
     path=fixture_pdf(tmp_path/"source.pdf")
     spec=ExtractionSpec([Region(y_mm=15,height_mm=12,remove_label="Account: ",envelope_value="consistent")])
