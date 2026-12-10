@@ -60,6 +60,48 @@ def test_changed_source_never_publishes(engine, tmp_path):
     assert not target.exists()
 
 
+def test_mixed_review_deduplicates_hits_and_keeps_geometry_exceptions(tmp_path):
+    from core.batch_redaction import RegionRule, capture_source, scan_review
+
+    path = tmp_path / 'mixed.pdf'
+    with fitz.open() as pdf:
+        pdf.new_page(width=300, height=300).insert_text((40, 80), 'TEST')
+        pdf.new_page(width=250, height=300).insert_text((40, 80), 'TEST')
+        pdf.new_page(width=300, height=300)
+        pdf.save(path)
+    pdf = PdfEngine()
+    try:
+        pdf.open(path)
+        source = capture_source(pdf)
+        scan = scan_review(source, [0, 1, 2], ('TEST',), (
+            RegionRule(1, 0, (40, 120, 80, 150), True),
+            RegionRule(2, 0, (40, 120, 80, 150), True),
+        ))
+    finally:
+        pdf.close()
+    assert [hit.rules for hit in scan.pages[0]] == [('Text 1',), ('Region 1', 'Region 2')]
+    assert scan.pages[1][0].box is not None
+    assert all(hit.box is None for hit in scan.pages[1][1:])
+    assert scan.no_text == (2,)
+
+
+def test_pdf_only_uses_same_verification_and_protects_existing_file(engine, tmp_path):
+    from core.batch_redaction import capture_source, collect_candidates, deliver
+
+    source = capture_source(engine)
+    candidates = collect_candidates(source, [0], text='SecretABC')
+    output = tmp_path / 'source-redacted.pdf'
+    assert deliver(source, candidates, {0: (True, False)}, output, include_report=False) == output
+    with fitz.open(output) as pdf:
+        assert pdf[0].get_text().count('SecretABC') == 1
+    original = output.read_bytes()
+    with pytest.raises(FileExistsError):
+        deliver(source, candidates, {0: (True, True)}, output, include_report=False)
+    assert output.read_bytes() == original
+    assert not (tmp_path / 'review.xlsx').exists()
+    assert not list(tmp_path.glob('.redaction-*'))
+
+
 @pytest.mark.parametrize('shared', [False, True])
 def test_native_pixels_are_removed_without_hiding_original_resource(tmp_path, shared):
     from core.batch_redaction import capture_source, collect_candidates, deliver
@@ -108,17 +150,132 @@ def test_dialog_approval_and_changed_rules(qt_application, engine):
     dialog.show()
     try:
         wait_idle(dialog)
-        dialog.query.setText('SecretABC')
+        dialog.query.setPlainText('SecretABC')
         dialog.scan.click()
         wait_idle(dialog)
         assert dialog.items.count() == 2
         assert not dialog.export.isEnabled()
         dialog.approve_page.click()
+        wait_idle(dialog)
         assert dialog.export.isEnabled()
-        dialog.range.setText('1')
+        assert not dialog.include_report.isChecked()
+        dialog.undo.click()
         assert not dialog.export.isEnabled()
+        dialog.approve_page.click()
+        wait_idle(dialog)
+        dialog.range.setText('1,2')
+        assert not dialog.export.isEnabled()
+        dialog.scan.click()
+        assert dialog.task is None and dialog.status.text() == 'Choose page numbers from 1 to 1.'
     finally:
         dialog.reject()
+
+
+def test_bulk_can_only_approve_checked_clean_pages(qt_application, tmp_path, monkeypatch):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QDialog, QPlainTextEdit
+
+    from dialogs.batch_redaction_dialog import BatchRedactionDialog
+
+    path = tmp_path / 'review.pdf'
+    with fitz.open() as pdf:
+        for _ in range(3):
+            pdf.new_page().insert_text((100, 100), 'CONFIDENTIAL')
+        pdf[1].draw_line((80, 98), (350, 98))
+        pdf.save(path)
+    pdf = PdfEngine()
+    pdf.open(path)
+    dialog = BatchRedactionDialog(pdf, 0, lambda: True, selected_text='CONFIDENTIAL')
+    dialog.show()
+
+    def wait_idle():
+        for _ in range(250):
+            QTest.qWait(10)
+            if dialog.task is None and dialog.transforms is not None:
+                return
+        pytest.fail(dialog.status.text())
+
+    try:
+        wait_idle()
+        dialog.scan.click()
+        wait_idle()
+        dialog.rows[0].setCheckState(Qt.CheckState.Checked)
+        dialog.rows[1].setCheckState(Qt.CheckState.Checked)
+
+        def confirm(confirmation):
+            details = confirmation.findChild(QPlainTextEdit).toPlainText()
+            assert 'Page 1 ·' in details and 'Requires individual review:' in details
+            assert 'Page 2 ·' in details and 'Page 3 ·' not in details
+            return QDialog.DialogCode.Accepted
+
+        monkeypatch.setattr(QDialog, 'exec', confirm)
+        dialog.bulk.click()
+        wait_idle()
+        assert dialog.decisions == {0: [True], 1: [None], 2: [None]}
+        assert 'outside' in dialog.issues[1]
+        assert not dialog.export.isEnabled()
+        dialog.undo.click()
+        assert dialog.decisions == {0: [None], 1: [None], 2: [None]}
+    finally:
+        dialog.reject()
+        pdf.close()
+
+
+def test_textless_page_can_be_reviewed_and_delivered_from_workbench(qt_application, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QPointF, Qt
+    from PyQt6.QtWidgets import QFileDialog
+
+    from dialogs.batch_redaction_dialog import BatchRedactionDialog
+
+    path = tmp_path / 'source.pdf'
+    with fitz.open() as pdf:
+        pdf.new_page(width=300, height=300).draw_rect((20, 20, 60, 60), fill=(0, 0, 0))
+        pdf.save(path)
+    target = tmp_path / 'source-redacted.pdf'
+    engine = PdfEngine()
+    engine.open(path)
+    dialog = BatchRedactionDialog(engine, 0, lambda: True, selected_text='Exact term')
+    dialog.resize(960, 640)
+    dialog.show()
+
+    def wait_idle():
+        for _ in range(300):
+            QTest.qWait(10)
+            if dialog.task is None and dialog.transforms is not None:
+                return
+        pytest.fail(dialog.status.text())
+
+    try:
+        wait_idle()
+        dialog.scan.click()
+        wait_idle()
+        assert dialog.filter.currentData() == 'no_text'
+        assert dialog.pages.item(0).text() == 'Page 1 · No extractable text'
+        assert dialog.add_area.isEnabled()
+        dialog.add_area.click()
+        button = Qt.MouseButton.LeftButton
+        canvas = dialog.canvas
+        QTest.mousePress(canvas.viewport(), button, pos=canvas.mapFromScene(QPointF(4, 4)))
+        QTest.mouseRelease(canvas.viewport(), button, pos=canvas.mapFromScene(QPointF(26, 26)))
+        wait_idle()
+        assert dialog.items.count() == 1
+        dialog.check_visible.click()
+        assert dialog.checked == {0} and dialog.decisions == {0: [None]}
+        dialog.approve_page.click()
+        wait_idle()
+        monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *_args, **_kwargs: (str(target), 'PDF'))
+        assert dialog.export.isEnabled()
+        dialog.export.click()
+        wait_idle()
+        assert dialog.result_path == target
+        assert not (tmp_path / 'review.xlsx').exists()
+        assert engine.original_path == path and not engine.is_modified
+        with fitz.open(target) as pdf:
+            assert pdf.page_count == 1
+            assert not any(drawing['rect'] == fitz.Rect(20, 20, 60, 60) for drawing in pdf[0].get_drawings())
+    finally:
+        dialog.reject()
+        engine.close()
 
 
 def test_encrypted_rotated_crop_output_preserves_permissions_and_source(tmp_path):

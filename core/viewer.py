@@ -838,7 +838,6 @@ class PDFViewer(QMainWindow):
             self._handle_remove_annotation
         )
         self.context_panel.applyRedactionsRequested.connect(self._apply_redactions)
-        self.context_panel.batchRedactionRequested.connect(self._batch_redaction_review)
         self.context_panel.annotationSelected.connect(self._select_annotation)
         self.context_panel.exportAnnotationsRequested.connect(self._export_annotations)
         self.context_panel.importAnnotationsRequested.connect(self._import_annotations)
@@ -4077,6 +4076,7 @@ class PDFViewer(QMainWindow):
             return
         handlers = {
             "search": self.search_document,
+            "batch_redaction_review": self._batch_redaction_review,
             "font_inspect": self._activate_font_inspector,
             "rotate": lambda: self._show_context("rotate"),
             "insert": self._insert_pages_dialog,
@@ -4584,7 +4584,12 @@ class PDFViewer(QMainWindow):
             return (not self._closing and worker_allowed() and session in self._sessions and session.engine is engine
                     and identity == (engine.document_id, engine.revision))
 
-        dialog = BatchRedactionDialog(engine, session.page, current, self)
+        selection = ""
+        if session.canvas is not None:
+            selection = session.canvas.selected_text()
+        if not selection and session.split_canvas is not None and self._external_split_source(session, session.split_canvas) is None:
+            selection = session.split_canvas.selected_text()
+        dialog = BatchRedactionDialog(engine, session.page, current, self, selected_text=selection)
         dialog.exec()
         dialog.deleteLater()
 
@@ -5340,7 +5345,7 @@ class PDFViewer(QMainWindow):
                     item.label,
                     tool_shortcuts.get(item.key, ""),
                     "Annotate"
-                    if item.key in self.ANNOTATION_TOOL_KEYS or item.key == "font_inspect"
+                    if item.key in self.ANNOTATION_TOOL_KEYS or item.key in {"font_inspect", "batch_redaction_review"}
                     else "Tools",
                     lambda key=item.key: self._tool_requested(key),
                     lambda key=item.key: self._tool_available(key),
@@ -5385,7 +5390,6 @@ class PDFViewer(QMainWindow):
         )
         make("goto_page_label", "Go to Page Label…", "", "View", self._goto_page_label, document)
         make("nav_layers", "Show Layers Panel", "", "View", lambda: self._show_nav_tab("layers"), document)
-        make("batch_redaction_review", "Batch Redaction Review…", "", "Annotate", self._batch_redaction_review, document)
         make(
             "nav_bookmarks",
             "Show Bookmarks Panel",

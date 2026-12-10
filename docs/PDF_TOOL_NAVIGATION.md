@@ -8,12 +8,12 @@ The left sidebar contains Favourites and six task categories:
 | --- | --- |
 | Search & Inspect | Search document, Deep search, Find and open PDF, Document information, Inspect text font, Smart Detection, Compare PDFs |
 | Pages & Documents | Insert, Delete, Extract, Order, Advanced Page Organizer, Split, Rotate, Merge |
-| Annotate & Edit | Text markup, notes, freehand drawing, shapes, text boxes/callouts, images, signature images, stamps, watermark, Fill PDF form, Redact |
+| Annotate & Edit | Text markup, notes, freehand drawing, shapes, text boxes/callouts, images, signature images, stamps, watermark, Fill PDF form, Redact, Batch Redaction |
 | Convert | OCR and existing PDF/Office/Text/PostScript conversion tools |
 | Production & Data | PDF Production Tools, PDF overlay, Batch print, Compress, reports, text extraction, CSV/Excel merge, barcode tools |
 | Security | Encrypt PDF, Remove security |
 
-All 51 existing tool identities and handlers are retained. A signature image is still an image appearance, not a cryptographic signature.
+**Batch Redaction…** also opens from the Command Palette. It accepts text and region rules for the active PDF, with page-by-page review, checked-page approval, and verified PDF delivery. The Excel review report is optional.
 
 ## Favourites
 

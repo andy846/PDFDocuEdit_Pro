@@ -57,6 +57,8 @@ class SearchBatch:
     hits: tuple[SearchHit, ...] = ()
     file: SearchFile | None = None
     issue: SearchIssue | None = None
+    file_order: int = 0
+    staged: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +111,21 @@ def _matches(
     return found
 
 
+class ExactTextMatcher:
+    """Skip impossible ASCII literals while preserving Python regex Unicode semantics."""
+
+    def __init__(self, patterns):
+        self.patterns = patterns
+        self.prefilter = tuple((item, item[0].lower() if item[0].isascii() else None) for item in patterns)
+
+    def match(self, value, path, filename, page):
+        candidates = self.patterns
+        if len(candidates) > 1 and value.isascii():
+            text = value.lower()
+            candidates = tuple(item for item, needle in self.prefilter if needle is None or needle in text)
+        return _matches(value, candidates, path, filename, page, "text")
+
+
 def _barcode_values(page: fitz.Page) -> Iterable[str]:
     """Decode each barcode independently so occurrence counts remain accurate."""
     try:
@@ -136,6 +153,62 @@ def _fuzzy_matches(page, textpage, keywords, path, filename, page_number, is_can
     ]
 
 
+def discover_files(folder_path: str | Path, include_subfolders: bool):
+    folder = Path(folder_path).expanduser().resolve()
+    if not folder.is_dir():
+        raise ToolError("Choose a valid folder to search.")
+    return folder, _pdf_files(folder, include_subfolders)
+
+
+def compile_patterns(keywords):
+    return tuple((term, re.compile(re.escape(term), re.IGNORECASE)) for term in keywords)
+
+
+def scan_file(path, matcher, *, search_barcodes=False, fuzzy_keywords=(), batch_size=200,
+              progress=None, is_cancelled=lambda: False, open_document=fitz.open):
+    """Scan one file using the same text page and hit generation in all workers."""
+    pending = []
+    path_text, filename = str(path), path.name
+    file_matches = matching_pages = searchable_pages = 0
+    try:
+        with open_document(path) as document:
+            page_count = len(document)
+            for page_number, page in enumerate(document, 1):
+                if is_cancelled():
+                    return
+                if progress:
+                    progress(page_number, page_count)
+                textpage = page.get_textpage(flags=(fitz.TEXT_PRESERVE_WHITESPACE
+                    | fitz.TEXT_PRESERVE_LIGATURES | fitz.TEXT_MEDIABOX_CLIP)) if fuzzy_keywords else None
+                content = page.get_text(textpage=textpage) if fuzzy_keywords else page.get_text()
+                searchable_pages += bool(content.strip())
+                hits = (
+                    _fuzzy_matches(page, textpage, fuzzy_keywords, path_text, filename, page_number, is_cancelled)
+                    if fuzzy_keywords else matcher.match(content, path_text, filename, page_number)
+                )
+                if is_cancelled():
+                    return
+                if search_barcodes:
+                    for value in _barcode_values(page):
+                        hits.extend(_matches(value, matcher.patterns, path_text, filename, page_number, "barcode"))
+                matching_pages += bool(hits)
+                file_matches += len(hits)
+                for hit in hits:
+                    pending.append(hit)
+                    if len(pending) >= batch_size:
+                        yield SearchBatch(hits=tuple(pending))
+                        pending.clear()
+            if is_cancelled():
+                return
+    except Exception as exc:
+        yield SearchBatch(issue=SearchIssue(path_text, filename, str(exc) or exc.__class__.__name__))
+        return
+    if pending:
+        yield SearchBatch(hits=tuple(pending))
+    yield SearchBatch(file=SearchFile(path_text, filename, page_count, matching_pages, file_matches,
+                                     page_count > 0 and searchable_pages == 0))
+
+
 def search_folder_detailed(
     folder_path: str | Path,
     query: str,
@@ -147,84 +220,40 @@ def search_folder_detailed(
     is_cancelled: Callable[[], bool] | None = None,
     batch_size: int = 200,
     fuzzy_text: bool = False,
+    discovered: tuple[Path, list[Path]] | None = None,
 ) -> SearchRun:
     """Stream occurrence-level results without retaining them all in RAM."""
-    folder = Path(folder_path).expanduser().resolve()
-    if not folder.is_dir():
-        raise ToolError("Choose a valid folder to search.")
     keywords = parse_keywords(query)
     if fuzzy_text:
         if any(len(" ".join(term.casefold().split())) < 2 for term in keywords):
             raise ToolError("Each fuzzy search term must contain at least two characters.")
         if not hasattr(fitz.Page, "search_for_fuzzy"):
             raise ToolError("Fuzzy text matching requires PyMuPDF 2.2.")
-    patterns = tuple((term, re.compile(re.escape(term), re.IGNORECASE)) for term in keywords)
-    files = _pdf_files(folder, include_subfolders)
-    pending: list[SearchHit] = []
+    folder, files = discovered if discovered is not None else discover_files(folder_path, include_subfolders)
+    matcher = ExactTextMatcher(compile_patterns(keywords))
+    cancelled = is_cancelled or (lambda: False)
     processed = matched_files = matches = errors = no_text_files = 0
 
-    def flush() -> None:
-        if pending:
-            on_batch(SearchBatch(hits=tuple(pending)))
-            pending.clear()
-
     for path in files:
-        if is_cancelled and is_cancelled():
+        if cancelled():
             break
-        path_text = str(path)
-        page_matches: set[int] = set()
-        file_matches = page_count = searchable_pages = 0
-        try:
-            with fitz.open(path) as document:
-                page_count = len(document)
-                for page_index, page in enumerate(document):
-                    if is_cancelled and is_cancelled():
-                        break
-                    if progress:
-                        progress(processed, len(files), f"{path.name} · page {page_index + 1}/{page_count}")
-                    textpage = page.get_textpage(flags=(fitz.TEXT_PRESERVE_WHITESPACE
-                        | fitz.TEXT_PRESERVE_LIGATURES | fitz.TEXT_MEDIABOX_CLIP)) if fuzzy_text else None
-                    content = page.get_text(textpage=textpage) if fuzzy_text else page.get_text()
-                    if content.strip():
-                        searchable_pages += 1
-                    page_number = page_index + 1
-                    hits = (
-                        _fuzzy_matches(page, textpage, keywords, path_text, path.name, page_number, is_cancelled)
-                        if fuzzy_text else _matches(content, patterns, path_text, path.name, page_number, "text")
-                    )
-                    if is_cancelled and is_cancelled():
-                        break
-                    if search_barcodes:
-                        for value in _barcode_values(page):
-                            hits.extend(_matches(
-                                value, patterns, path_text, path.name, page_number, "barcode"
-                            ))
-                    if hits:
-                        page_matches.add(page_number)
-                        file_matches += len(hits)
-                        matches += len(hits)
-                        pending.extend(hits)
-                        if len(pending) >= batch_size:
-                            flush()
-                if is_cancelled and is_cancelled():
-                    break
-            flush()
-            no_text = page_count > 0 and searchable_pages == 0
-            no_text_files += int(no_text)
-            matched_files += int(file_matches > 0)
-            on_batch(SearchBatch(file=SearchFile(
-                path_text, path.name, page_count, len(page_matches), file_matches, no_text
-            )))
-        except Exception as exc:
-            flush()
-            errors += 1
-            on_batch(SearchBatch(issue=SearchIssue(
-                path_text, path.name, str(exc) or exc.__class__.__name__
-            )))
-        processed += 1
-        if progress:
-            progress(processed, len(files), path.name)
-    flush()
+        def page_progress(number, total, *, completed=processed, filename=path.name):
+            if progress:
+                progress(completed, len(files), f"{filename} · page {number}/{total}")
+
+        for batch in scan_file(path, matcher, search_barcodes=search_barcodes,
+                               fuzzy_keywords=keywords if fuzzy_text else (), batch_size=batch_size,
+                               progress=page_progress, is_cancelled=cancelled):
+            on_batch(batch)
+            if batch.file:
+                matches += batch.file.matches
+                matched_files += bool(batch.file.matches)
+                no_text_files += batch.file.no_text
+            if batch.file or batch.issue:
+                errors += bool(batch.issue)
+                processed += 1
+                if progress:
+                    progress(processed, len(files), path.name)
     return SearchRun(
         str(folder), keywords, len(files), processed, matched_files,
         matches, errors, no_text_files,

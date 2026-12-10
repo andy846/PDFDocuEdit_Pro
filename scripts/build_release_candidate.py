@@ -99,7 +99,7 @@ def main():
             raise UpdateError("Login-shell acceptance requires an isolated OS test account, not an existing real approval.")
         checks = {"frozen_login": shell(deployment, {**os.environ, "QT_QPA_PLATFORM": "offscreen"})}
         denied = []
-        for flag in ("--composition-worker", "--print-worker", "--pdf-operations-worker"):
+        for flag in ("--composition-worker", "--print-worker", "--pdf-operations-worker", "--deep-search-worker"):
             result = subprocess.run([str(app / "PDFDocuEdit Pro.exe"), flag], capture_output=True, timeout=30)
             if result.returncode == 0:
                 raise UpdateError("Unauthenticated frozen worker was admitted.")

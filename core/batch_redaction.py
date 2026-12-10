@@ -16,7 +16,14 @@ from openpyxl.cell import WriteOnlyCell
 from .annotations import apply_redaction_marks
 from .pdf_engine import DOCUMENT_LOCK, PdfEngine
 from .pdf_operations.analysis import check_cancel, file_hash, open_pdf
-from .redaction_verify import Evidence, affected_content, clear_page, verify_page, verify_resources
+from .redaction_verify import (
+    Evidence,
+    affected_content,
+    clear_page,
+    inspect_page,
+    verify_page,
+    verify_resources,
+)
 
 
 @dataclass(frozen=True)
@@ -29,6 +36,28 @@ class ReviewSource:
     password: str | None = field(repr=False)
     permissions: int | None
     count: int
+
+
+@dataclass(frozen=True)
+class RegionRule:
+    number: int
+    anchor: int
+    box: tuple[float, float, float, float]
+    repeat: bool
+
+
+@dataclass(frozen=True)
+class Candidate:
+    box: tuple[float, float, float, float] | None
+    rules: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ReviewScan:
+    pages: dict[int, tuple[Candidate, ...]]
+    labels: dict[int, str]
+    no_text: tuple[int, ...]
+    blocker: str = ''
 
 
 def capture_source(engine, identity=None, *, is_cancelled=None):
@@ -56,7 +85,7 @@ def _geometry(page):
     return tuple(page.cropbox), tuple(page.mediabox), page.rotation, tuple(page.rect)
 
 
-def _exact_matches(page, query):
+def _page_lines(page):
     flags = fitz.TEXTFLAGS_RAWDICT & ~fitz.TEXT_PRESERVE_IMAGES
     for block in page.get_text('rawdict', flags=flags)['blocks']:
         for line in block.get('lines', ()):
@@ -69,47 +98,89 @@ def _exact_matches(page, query):
             for index, char in enumerate(chars, 1):
                 offset += len(char['c'])
                 boundaries[offset] = index
-            start = value.find(query)
-            while start >= 0:
-                end = start + len(query)
-                if start in boundaries and end in boundaries:
-                    rect = fitz.Rect()
-                    for char in chars[boundaries[start]:boundaries[end]]:
-                        rect |= fitz.Rect(char['bbox'])
-                    if not rect.is_empty and not rect.is_infinite:
-                        yield tuple(rect)
-                start = value.find(query, start + 1)
+            yield value, boundaries, chars
 
 
-def collect_candidates(source, pages, *, text=None, region=None, progress=None, is_cancelled=None):
-    if (text is None) == (region is None) or text == '' or text and ('\n' in text or '\r' in text):
-        raise ValueError('Enter one exact line of text or draw a region.')
-    selected = tuple(dict.fromkeys(pages))
-    result = {}
+def _exact_matches(line, query):
+    value, boundaries, chars = line
+    start = value.find(query)
+    while start >= 0:
+        end = start + len(query)
+        if start in boundaries and end in boundaries:
+            rect = fitz.Rect()
+            for char in chars[boundaries[start]:boundaries[end]]:
+                rect |= fitz.Rect(char['bbox'])
+            if not rect.is_empty and not rect.is_infinite:
+                yield tuple(rect)
+        start = value.find(query, start + 1)
+
+
+def _document_blocker(doc, check):
+    if doc.get_ocgs():
+        return 'PDFs with optional content layers require a separate redaction verification workflow.'
+    for page in doc:
+        check()
+        if list(page.annots(types=[fitz.PDF_ANNOT_REDACT]) or ()):
+            return f'Page {page.number + 1}: apply or remove existing manual redaction marks before reviewing this PDF.'
+    return ''
+
+
+def scan_review(source, pages, queries, regions, *, progress=None, is_cancelled=None):
+    if not (queries or regions) or any(not query.strip() or '\n' in query or '\r' in query for query in queries):
+        raise ValueError('Enter at least one single-line search term or draw a region.')
+    selected = sorted(set(pages))
+    matches, labels, no_text = {}, {}, []
     with DOCUMENT_LOCK:
         doc = fitz.open(stream=source.data, filetype='pdf')
     try:
         with DOCUMENT_LOCK:
-            base = _geometry(doc[region[0]]) if region is not None else None
+            blocker = _document_blocker(doc, lambda: check_cancel(is_cancelled))
+            anchors = {rule.anchor: _geometry(doc[rule.anchor]) for rule in regions if rule.repeat}
         for done, index in enumerate(selected, 1):
             check_cancel(is_cancelled)
             with DOCUMENT_LOCK:
                 page = doc[index]
-                if region is None:
-                    hits = tuple(_exact_matches(page, text))
-                    if hits:
-                        result[index] = hits
-                else:
-                    result[index] = (region[1],) if _geometry(page) == base else None
+                labels[index] = page.get_label()
+                positions, exceptions = {}, []
+                geometry = _geometry(page) if anchors else None
+                if queries:
+                    has_text = False
+                    for line in _page_lines(page):
+                        check_cancel(is_cancelled)
+                        has_text |= bool(line[0].strip())
+                        for number, query in enumerate(queries, 1):
+                            for box in _exact_matches(line, query):
+                                positions.setdefault(box, {})[f'Text {number}'] = None
+                    if not has_text:
+                        no_text.append(index)
+                for rule in regions:
+                    label = f'Region {rule.number}'
+                    if index == rule.anchor or rule.repeat and geometry == anchors[rule.anchor]:
+                        positions.setdefault(rule.box, {})[label] = None
+                    elif rule.repeat:
+                        exceptions.append(Candidate(None, (label,)))
+                if positions or exceptions:
+                    matches[index] = tuple([Candidate(box, tuple(rules)) for box, rules in positions.items()] + exceptions)
             if progress:
                 progress(done, len(selected), 'Scanning PDF pages')
     finally:
         with DOCUMENT_LOCK:
             doc.close()
-    return result
+    return ReviewScan(matches, labels, tuple(no_text), blocker)
 
 
-def preview_page(source, index, boxes):
+def collect_candidates(source, pages, *, text=None, region=None, progress=None, is_cancelled=None):
+    """Compatibility entry point for callers with one text or region rule."""
+    if (text is None) == (region is None) or text == '' or text and ('\n' in text or '\r' in text):
+        raise ValueError('Enter one exact line of text or draw a region.')
+    queries = (text,) if text is not None else ()
+    regions = (RegionRule(1, region[0], tuple(region[1]), True),) if region is not None else ()
+    result = scan_review(source, pages, queries, regions, progress=progress, is_cancelled=is_cancelled)
+    return {index: tuple(hit.box for hit in hits) if hits[0].box is not None else None
+            for index, hits in result.pages.items()}
+
+
+def preview_page(source, index, boxes, *, with_review_status=False):
     """Read one source page at bounded preview resolution."""
     from PyQt6.QtGui import QImage
 
@@ -118,9 +189,58 @@ def preview_page(source, index, boxes):
         factor = min(2., 1700 / max(page.rect.width, page.rect.height))
         pix = page.get_pixmap(matrix=fitz.Matrix(factor, factor), colorspace=fitz.csRGB, alpha=False)
         image = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888).copy()
-        rects = [fitz.Rect(box) for box in boxes or ()]
-        effects = [rect for rect in affected_content(page, rects) if not any(r.contains(rect) for r in rects)]
-        return image, tuple(page.rect), tuple(page.derotation_matrix), tuple(page.rotation_matrix), [tuple(rect) for rect in effects]
+        rects = tuple(fitz.Rect(box) for box in boxes or ())
+        issue = None
+        if with_review_status and rects:
+            try:
+                affected = inspect_page(page, rects).effects
+            except ValueError as exc:
+                issue = str(exc)
+                affected = affected_content(page, rects)
+        else:
+            affected = affected_content(page, rects) if rects else ()
+        effects = [tuple(rect) for rect in affected if not any(r.contains(rect) for r in rects)]
+        result = image, tuple(page.rect), tuple(page.derotation_matrix), tuple(page.rotation_matrix), effects
+        return (*result, issue) if with_review_status else result
+
+
+def approved_rectangles(boxes, choices, index):
+    reviewed = []
+    for box, choice in zip(boxes or (), choices, strict=True):
+        if box is None and choice:
+            raise ValueError(f'Page {index + 1}: redraw or exclude the region with different geometry.')
+        if box is not None:
+            reviewed.append((fitz.Rect(box), choice))
+    accepted = [rect for rect, choice in reviewed if choice]
+    excluded = [rect for rect, choice in reviewed if choice is False]
+    if any(rect.intersects(other) for rect in accepted for other in excluded):
+        raise ValueError(f'Page {index + 1}: overlapping candidates must have the same review decision.')
+    return tuple(dict.fromkeys(tuple(rect) for rect in accepted))
+
+
+def preflight_review(source, proposed, *, progress=None, is_cancelled=None):
+    """Return only actionable issues for the proposed decisions, without editing."""
+    errors = {}
+    with DOCUMENT_LOCK:
+        doc = fitz.open(stream=source.data, filetype='pdf')
+    try:
+        for done, (index, (boxes, choices)) in enumerate(proposed.items(), 1):
+            check_cancel(is_cancelled)
+            try:
+                rects = tuple(map(fitz.Rect, approved_rectangles(boxes, choices, index)))
+                if rects:
+                    with DOCUMENT_LOCK:
+                        evidence = inspect_page(doc[index], rects)
+                    if any(not any(r.contains(effect) for r in rects) for effect in evidence.effects):
+                        errors[index] = (None, 'Content outside a candidate may also be removed. Review this page individually.')
+            except ValueError as exc:
+                errors[index] = (str(exc), None)
+            if progress:
+                progress(done, len(proposed), 'Checking selected pages')
+    finally:
+        with DOCUMENT_LOCK:
+            doc.close()
+    return errors
 
 
 def _exclusive_rename(stage, target):
@@ -161,7 +281,8 @@ def _report(path, source, output_hash, candidates, choices, labels):
     book.save(path)
 
 
-def deliver(source, candidates, choices, target, *, current=lambda: True, progress=None, is_cancelled=None):
+def deliver(source, candidates, choices, target, *, include_report=True, current=lambda: True, progress=None,
+            is_cancelled=None):
     def check():
         check_cancel(is_cancelled)
         if not current():
@@ -178,12 +299,9 @@ def deliver(source, candidates, choices, target, *, current=lambda: True, progre
     for page, boxes in sorted(candidates.items()):
         if not 0 <= page < source.count or len(choices[page]) != len(boxes or ()) or any(type(v) is not bool for v in choices[page]):
             raise ValueError('Review every candidate before delivery.')
-        reviewed = [(fitz.Rect(box), choice) for box, choice in zip(boxes or (), choices[page], strict=True)]
-        accepted = [rect for rect, choice in reviewed if choice]
-        if any(rect.intersects(excluded) for rect in accepted for excluded, choice in reviewed if not choice):
-            raise ValueError(f'Page {page + 1}: overlapping candidates must have the same review decision.')
+        accepted = approved_rectangles(boxes, choices[page], page)
         if accepted:
-            selected[page] = tuple(dict.fromkeys(tuple(rect) for rect in accepted))
+            selected[page] = accepted
     if not selected:
         raise ValueError('Approve at least one area before delivery.')
     check_file()
@@ -191,7 +309,10 @@ def deliver(source, candidates, choices, target, *, current=lambda: True, progre
         raise ValueError('The reviewed PDF snapshot changed.')
     target = Path(target).absolute()
     if target.exists() or target.is_symlink():
-        raise FileExistsError('Choose a new delivery folder.')
+        message = 'Choose a new delivery folder.' if include_report else 'Choose a new PDF filename.'
+        raise FileExistsError(message)
+    if not include_report and target.suffix.lower() != '.pdf':
+        raise ValueError('Choose a PDF filename ending in .pdf.')
 
     with TemporaryDirectory(prefix='.redaction-', dir=target.parent) as work:
         stage = Path(work) / 'delivery'
@@ -255,9 +376,10 @@ def deliver(source, candidates, choices, target, *, current=lambda: True, progre
                 if result is not None:
                     result.close()
                 reference.close()
-        _report(stage / 'review.xlsx', source, file_hash(output, is_cancelled), candidates, choices, labels)
+        if include_report:
+            _report(stage / 'review.xlsx', source, file_hash(output, is_cancelled), candidates, choices, labels)
         check_file()
         with DOCUMENT_LOCK:
             check()
-            _exclusive_rename(stage, target)
+            _exclusive_rename(stage if include_report else output, target)
     return target

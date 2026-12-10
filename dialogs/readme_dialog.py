@@ -25,6 +25,21 @@ is a separate Windows workspace for AFP inspection and conversion. Documents
 and customer data are processed locally. The current production distribution
 supports Windows x64, with an account-enabled Apple Silicon Mac testing build (not Apple notarized).
 
+## New in v3.33.0 — Batch Redaction and Deep Search
+
+* Open a PDF and choose **Annotate & Edit → Batch Redaction…**. Enter one
+  case-sensitive exact search term per line, draw regions, or use both.
+  Leave Pages blank to scan the whole document.
+* In **Review**, approve or exclude candidates with the source page visible.
+  Check multiple pages to review them as a batch. Use **Add page area** on
+  pages without extractable text.
+* **Save Verified PDF…** saves a new PDF. Select **Include Excel Review Report**
+  in **Output** to deliver the PDF and report together. Delivery reopens the PDF
+  to verify the approved areas. Structures that cannot be verified stop delivery.
+* **Deep Search** scans multiple PDFs in parallel for large exact-text jobs.
+  Windows network folders can use an in-memory read buffer. Results preserve
+  match positions, context and sorting. Cancel keeps completed files.
+
 ## New in v3.32.0 — AFP rendering and print banners
 
 - Drop AFP files from Windows File Explorer into AFP Studio to open them.
@@ -49,11 +64,8 @@ supports Windows x64, with an account-enabled Apple Silicon Mac testing build (n
   `iv` or `A-12` and asks which physical page to open if a label repeats.
 * **View → Show Layers Panel** previews layer visibility independently.
   Print and Save use the original document settings.
-* **Annotate & Edit → Redact → Batch Redaction Review…** finds exact text or
-  accepts a drawn region across selected pages. Approve or exclude candidates
-  page by page. The tool reopens the output and checks approved page content
-  before delivering `redacted.pdf` and `review.xlsx`. Unverifiable page
-  structures stop delivery.
+* Added multi-page redaction review with reopened PDF verification and an
+  Excel review report.
 * AFP Studio shows the current page dimensions in **Page size** and the source
   file size in **AFP file**. **Direct Print AFP…** (**Ctrl+P**) renders selected
   pages at 300 DPI for a Windows printer. Paper, tray, duplex and copy settings

@@ -68,3 +68,47 @@ folders, image-heavy barcode decoding and macOS real-device responsiveness were
 not benchmarked. Native calls and filesystem I/O cannot be interrupted mid-call.
 Large file-summary tables remain the existing widget table; results append in
 small batches. No unrelated UI overhaul, new public version or release.
+
+## Large exact-text jobs
+
+Deep Search filters impossible ASCII literals before matching. The same regular-expression
+matcher still determines occurrence offsets and context. Unicode pages and terms retain
+the existing case-insensitive matching rules. Short local jobs scan sequentially.
+
+For larger jobs, isolated MuPDF workers scan whole files using up to four processes.
+UNC and mapped Windows network folders are enumerated in an isolated process. Up to two
+network readers run at once. A read can buffer up to 64 MiB of source PDF bytes in RAM.
+Larger files are opened directly. PDF buffers are released with the document. The
+existing temporary SQLite store holds the results and their context.
+
+Parallel hits become visible when their file completes. Retries discard incomplete hits,
+and file and occurrence order resolve ties independent of worker completion order.
+Pause waits for cooperative checkpoints. Cancel and Close can terminate a worker that
+is still waiting for network I/O. Exact-text performance is the scope of this change.
+
+### Windows benchmark
+
+With PyMuPDF 2.2, a generated local corpus of 64 PDFs, 6,400 pages and 26 exact terms
+produced 1,536 identical ordered hits with the old serial search and the new pipeline.
+The timed runs included result storage and final counts. The original serial search took
+15.50–23.46 seconds. Four workers exercising the network RAM path on the local corpus
+took 6.96 seconds. Combined working set in that run peaked at approximately 370 MiB.
+The network RAM path figures use local storage and do not measure SMB latency.
+
+A full-scale synthetic run copied a generated 150-page PDF into 2,000 separate
+test files. With 26 exact terms, completion and final counts took **91.24 seconds**
+before the change and **31.92 seconds** with four isolated workers using the RAM path.
+The two runs agreed on all 300,000 pages, file summaries and a digest of the 48,000
+ordered occurrence records. This run used local storage and a simple text layer.
+
+A read-only comparison on one available desktop PDF covered 1,392 pages and
+20,006 exact hits with English and Chinese search terms. Ordered hits, file counts
+and error counts matched in all runs. Median timings were 2.50 seconds before the
+change, 2.63 seconds on the new serial path and 3.62 seconds in a forced isolated
+RAM test. Normal small local jobs use the serial path.
+
+An isolated windowed PyInstaller Windows build exercised worker discovery, pipe
+communication, PDF scanning and shutdown. The production build and macOS were
+not exercised. The first-run NAS acceptance gate remains 30 minutes against the
+reported 60-minute job. Time old and new runs on the same share and compare complete
+ordered results, errors and counts before recording acceptance.

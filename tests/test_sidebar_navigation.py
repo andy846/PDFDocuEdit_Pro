@@ -31,7 +31,8 @@ def panel(qt_application):
 
 def test_categories_preserve_all_tools_exactly_once(panel):
     keys = [item.key for _key, _title, items in panel.SECTIONS for item in items]
-    assert len(keys) == len(set(keys)) == 51
+    assert len(keys) == len(set(keys)) == 52
+    assert [item.key for item in panel.SECTIONS[2][2]][-2:] == ['redact', 'batch_redaction_review']
     assert set(keys) == set(panel._buttons)
     assert len(panel._rail_buttons) == 6
     assert all(not section._logical_expanded for section in panel._sections)

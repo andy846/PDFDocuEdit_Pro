@@ -80,8 +80,9 @@ def _image_evidence(page, rects):
     return tuple(result)
 
 
-def clear_page(doc, index, rects, apply_marks):
-    page = doc[index]
+def inspect_page(page, rects):
+    """Check the same structures before review and before mutation."""
+    index = page.number
     bounds = page.rect * page.derotation_matrix
     if any(not rect.is_valid or rect.is_empty or rect.is_infinite or not bounds.contains(rect) for rect in rects):
         raise ValueError(f'Page {index + 1}: a reviewed rectangle lies outside the page.')
@@ -93,8 +94,13 @@ def clear_page(doc, index, rects, apply_marks):
         raise ValueError(f'Page {index + 1}: nested PDF forms require separate content verification.')
     if any(item[0] == 'fill-shade' and _overlaps(fitz.Rect(item[1]), rects) for item in page.get_bboxlog()):
         raise ValueError(f'Page {index + 1}: an affected shading cannot be verified.')
-    images = _image_evidence(page, rects)
-    effects = tuple(affected_content(page, rects))
+    image_data = _image_evidence(page, rects)
+    return Evidence(rects, tuple(affected_content(page, rects)), image_data)
+
+
+def clear_page(doc, index, rects, apply_marks):
+    page = doc[index]
+    evidence = inspect_page(page, rects)
     for rect in rects:
         page.add_redact_annot(rect, fill=False, cross_out=False)
     apply_marks(doc, (index,), graphics=fitz.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED)
@@ -113,9 +119,9 @@ def clear_page(doc, index, rects, apply_marks):
     finally:
         if rotation:
             page.set_rotation(rotation)
-    if images:
+    if evidence.images:
         page.clean_contents(sanitize=True)
-    return Evidence(rects, effects, images)
+    return evidence
 
 
 def _verify_vectors(page, rects):

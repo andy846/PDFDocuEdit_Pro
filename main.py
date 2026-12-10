@@ -11,7 +11,8 @@ from pathlib import Path
 
 # Every frozen/internal worker entry is checked before Qt or PDF imports.
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in {
-    "--print-worker", "--pdf-operations-worker", "--composition-worker", "--composition-smoke", "--macos-smoke",
+    "--print-worker", "--pdf-operations-worker", "--composition-worker", "--deep-search-worker",
+    "--composition-smoke", "--macos-smoke",
 }:
     from auth.guard import require_worker_access
     require_worker_access()
@@ -28,6 +29,10 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--pdf-operat
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--composition-worker":
     from composition.worker import main as composition_worker_main
     raise SystemExit(composition_worker_main(sys.argv[2:]))
+
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--deep-search-worker":
+    from core.deep_search_worker import main as deep_search_worker_main
+    raise SystemExit(deep_search_worker_main(sys.argv[2:]))
 
 # Internal acceptance mode is available only in explicitly enabled development builds.
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--macos-smoke":

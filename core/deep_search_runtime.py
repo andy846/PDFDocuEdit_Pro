@@ -4,8 +4,9 @@ from __future__ import annotations
 from collections import deque
 from threading import Condition
 
-from core.deep_search import search_folder_detailed
-from core.search_results_store import SearchResultsStore
+from core.deep_search import discover_files, search_folder_detailed
+from core.deep_search_parallel import PARALLEL_MIN_FILES, is_network_folder, search_parallel
+from core.search_results_store import SearchResultsStore, stable_hit_order
 
 
 class SearchRuntime:
@@ -43,6 +44,14 @@ class SearchRuntime:
             self.paused = False
             return self.cancelled
 
+    def search_control(self):
+        with self.condition:
+            return self.pause_requested, self.cancelled
+
+    def set_search_paused(self, paused):
+        with self.condition:
+            self.paused = paused and self.pause_requested and not self.cancelled
+
     def take_updates(self, limit=30):
         with self.condition:
             updates = [self.updates.popleft() for _ in range(min(limit, len(self.updates)))]
@@ -54,24 +63,38 @@ class SearchRuntime:
 
     def run(self, folder, query, subfolders, barcodes, fuzzy_text=False):
         store = SearchResultsStore.open_writer(self.path)
-        first_context = ""
+        first_contexts = {}
 
         def batch(value):
-            nonlocal first_context
             store.add(value)
-            if value.hits and not first_context:
-                first_context = value.hits[0].context
+            if value.hits:
+                first = value.hits[0]
+                first_contexts.setdefault(first.path, first.context)
+            if value.staged and value.hits:
+                return
             with self.condition:
                 self.revision += 1
-                if value.file or value.issue:
-                    self.updates.append((value, first_context))
-                    first_context = ""
+                if item := value.file or value.issue:
+                    snippet = first_contexts.pop(item.path, "")
+                    self.updates.append((value, snippet if value.file else ""))
+
+        def discard(path):
+            store.discard_incomplete_file(path)
+            first_contexts.pop(path, None)
 
         def progress(current, total, message):
             with self.condition:
                 self.progress = (current, total, message)
 
         try:
+            if not (barcodes or fuzzy_text):
+                network = is_network_folder(folder)
+                discovered = None if network else discover_files(folder, subfolders)
+                if network or len(discovered[1]) >= PARALLEL_MIN_FILES:
+                    return search_parallel(folder, query, subfolders, batch, progress, self, discard,
+                                           network=network, discovered=discovered)
+                return search_folder_detailed(folder, query, subfolders, on_batch=batch, progress=progress,
+                                              is_cancelled=self.checkpoint, discovered=discovered)
             return search_folder_detailed(folder, query, subfolders, barcodes,
                                           on_batch=batch, progress=progress,
                                           is_cancelled=self.checkpoint, fuzzy_text=fuzzy_text)
@@ -113,7 +136,7 @@ def read_search_query(path, request):
                 where, args = store._where(paths, keyword, source, cutoff)
                 row = store.db.execute(
                     "SELECT n FROM (SELECT path,page,keyword,source,position,"
-                    f"ROW_NUMBER() OVER (ORDER BY {request['order']})-1 AS n FROM hits{where}) "
+                    f"ROW_NUMBER() OVER (ORDER BY {stable_hit_order(request['order'])})-1 AS n FROM hits{where}) "
                     "WHERE path=? AND page=? AND keyword=? AND source=? AND position=? LIMIT 1",
                     (*args, selected.path, selected.page, selected.keyword, selected.source, selected.position),
                 ).fetchone()

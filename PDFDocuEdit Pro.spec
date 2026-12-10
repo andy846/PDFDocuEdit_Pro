@@ -215,6 +215,7 @@ _hiddenimports = [
     "composition.worker",
     "core.pdf_operations.worker",
     "core.print_worker",
+    "core.deep_search_worker",
     "dialogs.pdf_operations",
     "dialogs.font_preflight",
     "core.font_preflight.worker",

@@ -117,6 +117,7 @@ CATEGORY_LAYOUT = (
             "watermark",
             "fill_form",
             "redact",
+            "batch_redaction_review",
         ),
     ),
     (
@@ -201,6 +202,7 @@ TOOL_DESCRIPTIONS = {
     "watermark": "Add a text or image watermark.",
     "fill_form": "Enter values in supported PDF form fields.",
     "redact": "Mark and permanently remove sensitive content.",
+    "batch_redaction_review": "Find and review areas to redact, then save a verified PDF copy.",
     "ocr": "Recognize scanned text to make pages searchable.",
     "pdf_to_word": "Convert a PDF to a Word document.",
     "office_to_pdf": "Convert an Office document to PDF where supported.",
@@ -385,6 +387,7 @@ class SidePanel(QFrame):
         "ink",
         "rect",
         "redact",
+        "batch_redaction_review",
         "stamp",
         "signature",
         "image",
@@ -435,6 +438,7 @@ class SidePanel(QFrame):
                 ToolItem("freetext_box", "Text box", "square-type"),
                 ToolItem("freetext_callout", "Callout", "message-square-more"),
                 ToolItem("redact", "Redact content", "eraser"),
+                ToolItem("batch_redaction_review", "Batch Redaction…", "eraser"),
                 ToolItem("stamp", "Rubber stamp", "stamp"),
                 ToolItem(
                     "signature",
@@ -556,6 +560,7 @@ class SidePanel(QFrame):
     MAX_FAVOURITES = 8
     # These remain selected while the PDF canvas is in the corresponding mode.
     PERSISTENT_TOOLS = (DOCUMENT_TOOLS | {"fill_form"}) - {
+        "batch_redaction_review",
         "search",
         "insert",
         "delete",
