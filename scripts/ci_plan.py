@@ -102,6 +102,7 @@ UI_TESTS = (
     "tests/composition/test_pdf_overlay_ui.py",
     "tests/composition/test_rules_ui.py",
     "tests/composition/test_sequences.py",
+    "tests/composition/test_text_fit_ui.py",
     "tests/composition/test_workspace.py",
     "tests/composition/test_workspace_modes.py",
     "tests/composition/test_workspace_handoff.py",

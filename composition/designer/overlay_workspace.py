@@ -45,7 +45,7 @@ from .inspector import InspectorScrollArea
 from .overlay_actions import OverlayActions
 from .overlay_dialogs import SCOPE_LABELS
 from .process import Worker
-from .properties import Properties
+from .properties import Properties, text_fit_summary
 
 
 class OverlayEdit(QUndoCommand):
@@ -654,7 +654,8 @@ class OverlayWindow(OverlayActions, QMainWindow):
     def preview_ready(self, result, generation):
         if generation == self.preview_generation and not self.close_pending and not self.draft_error:
             self.canvas.set_preview(result["image"])
-            self.preview_status.setText("Preview ready")
+            fitted = text_fit_summary(result.get("text_fits", []))
+            self.preview_status.setText(f"Preview ready · {fitted}" if fitted else "Preview ready")
             self.preview_status.setToolTip("Current envelope and page; this does not generate the whole production job.")
         for key in ("pdf", "image"):
             Path(result[key]).unlink(missing_ok=True)

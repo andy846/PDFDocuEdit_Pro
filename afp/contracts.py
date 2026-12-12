@@ -11,10 +11,15 @@ TEXT_SEARCH_RESULT_LIMIT = 200
 SEARCH_OPERATIONS = frozenset({"search", "search_index", "index_tag_details"})
 RENDER_OPERATIONS = frozenset({"render", "sheet_render", "capture_preview"})
 PDF_OPERATIONS = frozenset({"batch_pdf_plan", "batch_pdf_render", "print_pdf_render"})
+ENGINEERING_OPERATIONS = frozenset({"resource_inventory", "engineering_groups", "engineering_plan", "engineering_export"})
+RESOURCE_EDITS = {"replace": "Medium Map", "replace_overlay": "Overlay", "replace_segment": "Page Segment",
+                  "replace_font": "TrueType"}
+PAIRED_EDITS = frozenset({"merge", "merge_documents", "merge_rename", *RESOURCE_EDITS})
+DOCUMENT_EDITS = frozenset({"documents", "merge_documents", "merge_rename", "replace_font", "copy"})
 PAGE_OPERATIONS = frozenset({"navigate_index", "page_context", "resource_details", "sheet_preview"})
 OPERATIONS = frozenset({"open", "fields", "preflight", "recheck", "media", "media_definitions", "statistics",
                         "profile", "report", "batch_summary", "close"}) | (
-                            SEARCH_OPERATIONS | RENDER_OPERATIONS | PAGE_OPERATIONS | PDF_OPERATIONS
+                            SEARCH_OPERATIONS | RENDER_OPERATIONS | PAGE_OPERATIONS | PDF_OPERATIONS | ENGINEERING_OPERATIONS
                         )
 KINDS = frozenset({"request", "result", "progress", "error"})
 

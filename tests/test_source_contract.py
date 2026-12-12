@@ -100,15 +100,19 @@ def test_release_metadata_is_v3_34_0() -> None:
     assert all(label in README_CONTENT for label in (
         "Extract Text Region", "Strict source verification", "Skip pages with extractable", "Needs review",
     ))
-    assert APP_VERSION == "3.34.0"
-    assert version(APP_VERSION) > version("3.33.0")
+    assert "New in v3.40.0 — AFP Engineering and Document Designer" in README_CONTENT
+    assert all(label in README_CONTENT for label in (
+        "AFP Organizer", "Resource Manager", "Review output", "Shrink to fit",
+    ))
+    assert APP_VERSION == "3.40.0"
+    assert version(APP_VERSION) > version("3.34.0")
     assert "Copyright © 2026 Andy Leung" in COPYRIGHT_NOTICE
-    assert 'version = "3.34.0"' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert '#define MyAppVersion "3.34.0"' in (
+    assert 'version = "3.40.0"' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert '#define MyAppVersion "3.40.0"' in (
         ROOT / "installer/PDFDocuEditPro.iss"
     ).read_text(encoding="utf-8")
-    assert 'VERSION = "3.34.0"' in (ROOT / "scripts/build.py").read_text(encoding="utf-8")
-    assert "filevers=(3, 34, 0, 0)" in (
+    assert 'VERSION = "3.40.0"' in (ROOT / "scripts/build.py").read_text(encoding="utf-8")
+    assert "filevers=(3, 40, 0, 0)" in (
         ROOT / "installer/PDFDocuEditPro.version.txt"
     ).read_text(encoding="utf-8")
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from math import floor
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor
@@ -33,6 +34,16 @@ from core.system_fonts import font_platform_label
 from ui.combo_popup import WideComboBox
 
 from .rule_controls import rules_summary
+
+
+def text_fit_summary(fits):
+    if not fits:
+        return ""
+    sizes = [entry["size_pt"] for entry in fits]
+    low, high = min(sizes), max(sizes)
+    size = f"{low:g}" if low == high else f"{low:g}–{high:g}"
+    boxes = "1 text box" if len(fits) == 1 else f"{len(fits):,} text boxes"
+    return f"{boxes} fitted to {size} pt"
 
 
 class Properties(QWidget):
@@ -252,6 +263,19 @@ class Properties(QWidget):
         text_layout.addRow("Spacing", self.numbers["line_spacing"])
         text_layout.addRow("Align", self.alignment)
         text_layout.addRow("Vertical", self.vertical)
+        self.shrink_to_fit = QCheckBox("Shrink to fit")
+        text_layout.addRow(self.shrink_to_fit)
+        self.minimum_text_size = QDoubleSpinBox()
+        self.minimum_text_size.setDecimals(2)
+        self.minimum_text_size.setSingleStep(.5)
+        self.minimum_text_size.setRange(6, 500)
+        self.minimum_text_size.setSuffix(" pt")
+        self.minimum_text_size.setAccessibleName("Minimum fitted font size")
+        self.minimum_text_size.setToolTip("Production stops if the complete text cannot fit at this size.")
+        text_layout.addRow("Minimum size", self.minimum_text_size)
+        self.text_layout = text_layout
+        self.shrink_to_fit.toggled.connect(self._text_fit_changed)
+        self.minimum_text_size.editingFinished.connect(lambda: self.apply_field("min_text_size_pt"))
         groups.addWidget(self.text_layout_group)
         self.appearance_group = QGroupBox("Appearance")
         form = QFormLayout(self.appearance_group)
@@ -468,6 +492,7 @@ class Properties(QWidget):
         self.repair_status.show()
         self.loading = True
         self.element = element
+        self.numbers["font_size"].setMinimum(1)
         self.empty.setVisible(element is None)
         self.form_widget.setVisible(element is not None)
         self.title.setText(element.type.title() + " properties" if element else "Properties")
@@ -480,6 +505,7 @@ class Properties(QWidget):
                 control.setValue(visible[key] if key in visible else
                                  element.font.size_pt if key == "font_size" else getattr(element, key))
             self.displayed_numbers = {key: control.value() for key, control in self.numbers.items()}
+            self._show_text_fit(element)
             if self.content.toPlainText() != element.value:
                 self.content.setPlainText(element.value)
             if self.font_family.findText(element.font.family) < 0:
@@ -581,6 +607,10 @@ class Properties(QWidget):
         text = [e for e in selected if e.type == "text" or (self.include_barcode.isChecked() and e.type in {"code128", "i25"} and e.show_barcode_text)]
         self.show_element(text[0] if text else selected[0])
         self.multi_selection = True
+        self.text_layout.setRowVisible(self.shrink_to_fit, False)
+        self.text_layout.setRowVisible(self.minimum_text_size, False)
+        self.numbers["font_size"].setMinimum(1)
+        self.numbers["font_size"].setToolTip("")
         self.barcode_preset.setEnabled(False)
         self.barcode_configure.setEnabled(False)
         self.barcode_content_source.setEnabled(False)
@@ -767,6 +797,30 @@ class Properties(QWidget):
         if not self.loading:
             self.apply()
 
+    def _show_text_fit(self, element):
+        is_text = element.type == "text"
+        available = is_text and element.font.size_pt >= 6
+        minimum = element.min_text_size_pt
+        self.text_layout.setRowVisible(self.shrink_to_fit, is_text)
+        self.shrink_to_fit.setEnabled(available)
+        self.shrink_to_fit.setToolTip("Reduce overflowing text within the current box."
+                                     if available else "Shrink to fit requires a font size of at least 6 pt.")
+        self.minimum_text_size.setMaximum(max(6, floor(round(element.font.size_pt * 100, 9)) / 100))
+        self.minimum_text_size.setValue(minimum if minimum is not None else 8)
+        self.displayed_numbers["min_text_size_pt"] = self.minimum_text_size.value()
+        self.shrink_to_fit.setChecked(minimum is not None)
+        self.text_layout.setRowVisible(self.minimum_text_size, available and minimum is not None)
+        font_size = self.numbers["font_size"]
+        font_size.setMinimum(minimum if minimum is not None else 1)
+        font_size.setToolTip("Lower the minimum fitted size before reducing the font below it."
+                             if minimum is not None else "")
+
+    def _text_fit_changed(self, checked):
+        if self.loading:
+            return
+        self.text_layout.setRowVisible(self.minimum_text_size, checked)
+        self.apply_field("min_text_size_pt")
+
     def apply(self, *args):
         if self.loading or self.element is None:
             return
@@ -793,6 +847,14 @@ class Properties(QWidget):
                       vertical_align=self.vertical.currentText(), colour=self.colour.text().strip(),
                       fill=self.fill.text().strip(), image=self.image_path.text(),
                       qr_error=self.ecc.currentText(), show_barcode_text=self.human.isChecked(), font=font)
+        if self.element.type == "text":
+            minimum = self.element.min_text_size_pt
+            if self.shrink_to_fit.isChecked():
+                size = self.minimum_text_size.value()
+                values["min_text_size_pt"] = (minimum if minimum is not None
+                                              and size == self.displayed_numbers.get("min_text_size_pt") else size)
+            elif minimum is not None:
+                values["min_text_size_pt"] = None
         if self.element.type in {"code128", "i25", "qr"}:
             kind = self.barcode_format.currentData()
             values["type"] = kind

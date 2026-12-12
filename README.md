@@ -1,8 +1,16 @@
-# PDFDocuEdit Pro V3.34.0
+# PDFDocuEdit Pro V3.40.0
 
 > Windows 日常開發／實測固定使用 `D:\Python_Project\PDFdocuEdit_Pro` 及 `.venv-dev`；啟動請用 `scripts\launch_dev.cmd`。[開發位置、環境及回退說明](docs/DEVELOPMENT_WORKSPACE.md)。
 
 **PDF Editing & Print Production Suite** — PDF Workspace 支援 PDF 編輯，Document Designer 支援 Mail Merge、PDF 套印及可覆核的生產工作流。Windows 版加入獨立 AFP Studio。文件及客戶資料在本機處理。
+
+## v3.40.0 — AFP 工程工具及 Document Designer
+
+- **AFP Studio** 新增歡迎頁，頂欄對齊 PDF Workspace，騰出更多預覽空間。
+- **⋯ → AFP Organizer…** 支援重排 Page Group、抽取完整 Document、跨檔合併及核對複印範圍同紙匣。完整單面 Document 合併可選重新命名第二份 AFP 嘅衝突 Medium Map。
+- **⋯ → Resource Manager…** 可查閱資源，覆核後用第二份 AFP 替換同名 Medium Map 紙匣、定位文字 Overlay／Page Segment，或符合條件嘅內嵌 TrueType 字型。輸出新 AFP、Excel 對照表及驗證記錄。 [AFP 工程操作及支援範圍](docs/AFP_NATIVE_ENGINEERING.md)
+- **Document Designer → Text layout → Shrink to fit** 可為文字物件設定最小字號。Production Review 列明實際字號及仍然超出嘅項目。Record Preview、Mail Merge 同 PDF Overlay 減少重複計算。
+- Windows x64 Managed Launcher 可用 **Check for Updates** 升級。 [發布說明](docs/RELEASE_NOTES_3.40.0.md)
 
 ## v3.34.0 — 選區抽取、OCR 及 Merge PDF 來源覆核
 

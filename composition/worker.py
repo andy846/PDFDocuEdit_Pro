@@ -264,6 +264,7 @@ def dispatch(request: dict, *, session=None) -> dict:
         from composition.overlay.model import EnvelopeSpec
         from composition.overlay.renderer import render_preview as overlay_preview
         spec=EnvelopeSpec.from_dict(request["project"])
+        text_fits = []
         database=request.get("external_database", "")
         if database and request.get("external_data"):
             from composition.template.serializer import file_hash
@@ -272,7 +273,7 @@ def dispatch(request: dict, *, session=None) -> dict:
                 raise ValueError("Checked workflow preview data changed. Refresh the overlay from Workflow.")
             with ProductionValues(request["external_data"],database,spec) as values:
                 raw,fields=overlay_preview(spec,request["envelope"],request["print_page"],
-                    auto_repair=request.get("auto_repair",True),external_values=values)
+                    auto_repair=request.get("auto_repair",True),external_values=values,text_fits=text_fits)
         elif database:
             from workflow.extraction import ExtractionStore
             with ExtractionStore(database) as store:
@@ -282,16 +283,16 @@ def dispatch(request: dict, *, session=None) -> dict:
                 if groups!=spec.settings.groups:
                     raise ValueError("Workflow envelope boundaries changed; reopen the overlay from Workflow to synchronise the preview.")
                 raw, fields = overlay_preview(spec,request["envelope"],request["print_page"],
-                    auto_repair=request.get("auto_repair", True),external_values=store.production_values)
+                    auto_repair=request.get("auto_repair", True),external_values=store.production_values,text_fits=text_fits)
         else:
             raw, fields = overlay_preview(spec,request["envelope"],request["print_page"],
-                                          auto_repair=request.get("auto_repair", True))
+                                          auto_repair=request.get("auto_repair", True),text_fits=text_fits)
         pdf = Path(request["target"])
         pdf.write_bytes(raw)
         image = pdf.with_suffix(".png")
         with fitz.open(stream=raw, filetype="pdf") as document:
             raster = save_preview(document[0], image, request.get("raster_scale", 2))
-        return {"pdf": str(pdf), "image": str(image), "fields": fields, **raster}
+        return {"pdf": str(pdf), "image": str(image), "fields": fields, "text_fits": text_fits, **raster}
     if task == "overlay_generate":
         from dataclasses import asdict
 
@@ -383,15 +384,18 @@ def dispatch(request: dict, *, session=None) -> dict:
         else:
             record = {name: "{{" + name + "}}" for name in required_fields(template)}
         repairs, rules, layout = [], [], []
+        text_fits = []
         page_index = request.get("page", 0)
         raw = render_preview(template, record, index, repair_details=repairs, page_index=page_index,
-                             design=design, rule_details=rules, auto_repair=request.get("auto_repair", False),layout_details=layout)
+                             design=design, rule_details=rules, auto_repair=request.get("auto_repair", False),
+                             layout_details=layout, text_fits=text_fits)
         pdf = Path(request["target"])
         pdf.write_bytes(raw)
         image = pdf.with_suffix(".png")
         with fitz.open(stream=raw, filetype="pdf") as document:
             raster = save_preview(document[0], image, request.get("raster_scale", 2))
-        return {"pdf": str(pdf), "image": str(image), "record": index, "page": page_index, "glyph_repairs": repairs, "rules": rules, "layout_issues":layout, **raster}
+        return {"pdf": str(pdf), "image": str(image), "record": index, "page": page_index, "glyph_repairs": repairs,
+                "rules": rules, "layout_issues": layout, "text_fits": text_fits, **raster}
     if task == "save":
         from composition.template.serializer import load_project, save_project
         target = save_project(Template.from_dict(request["template"]), request["target"])

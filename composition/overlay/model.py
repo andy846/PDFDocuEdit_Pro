@@ -9,7 +9,13 @@ from composition.engine.barcode_profiles import BarcodeToken as BarcodeToken
 from composition.pdf_source.model import EnvelopeSettings, SourceInfo
 from composition.pdf_source.planner import SCOPES, SYSTEM_FIELDS, EnvelopePlan
 from composition.production.model import new_job_id, now
-from composition.template.model import CompositionError, Element, Template, required_fields
+from composition.template.model import (
+    CompositionError,
+    Element,
+    Template,
+    omit_inactive_text_fit,
+    required_fields,
+)
 
 
 @dataclass
@@ -181,6 +187,8 @@ class EnvelopeSpec:
 
     def to_dict(self):
         value = asdict(self)
+        for obj in value["objects"]:
+            omit_inactive_text_fit(obj["element"])
         if self.overlay_version < 9:
             value.pop("customer_profile", None)
             for obj in value["objects"]:

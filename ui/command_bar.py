@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from PyQt6.QtCore import QEvent, Qt, pyqtSignal
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
@@ -90,6 +92,7 @@ class CommandBar(QWidget):
         self._document_divider = divider
         layout.addWidget(divider)
         layout.addSpacing(S.XS)
+        document_gap = layout.itemAt(layout.count() - 1).spacerItem()
 
         self._open = self._button("folder-open", "Open PDF (Ctrl+O)", self.openClicked)
         self._save = self._button("save", "Save (Ctrl+S)", self.saveClicked)
@@ -100,6 +103,7 @@ class CommandBar(QWidget):
             layout.addWidget(button)
 
         layout.addSpacing(S.XS)
+        history_gap = layout.itemAt(layout.count() - 1).spacerItem()
         self._undo = self._button("undo", "Undo (Ctrl+Z)", self.undoClicked)
         self._redo = self._button("redo", "Redo (Ctrl+Y)", self.redoClicked)
         self._undo.setEnabled(False)
@@ -136,12 +140,18 @@ class CommandBar(QWidget):
             layout.addWidget(button)
         self._canvas_buttons["browse"].setChecked(True)
 
+        self._afp_toolbar_index = layout.count()
+        self._afp_toolbar: QWidget | None = None
+        self._afp_more_menu: QMenu | None = None
+        self._fit_afp_toolbar: Callable[[int], None] | None = None
         layout.addStretch(1)
         self._work = QLabel("●  Ready")
         self._work.setObjectName("workStatus")
         self._work.setProperty("busy", False)
         layout.addWidget(self._work)
         layout.addSpacing(S.MD)
+        self._mode_gaps = ((document_gap, S.XS), (history_gap, S.XS),
+                           (layout.itemAt(layout.count() - 1).spacerItem(), S.MD))
 
         self._diagnostics = self._button("wrench", "External tools and diagnostics", self.diagnosticsClicked)
         layout.addWidget(self._diagnostics)
@@ -322,7 +332,47 @@ class CommandBar(QWidget):
             self._add_application_settings_menu(menu)
         self._main_menu_button.setMenu(menu)
         self._main_menu_button.setEnabled(bool(menu.actions()))
-        self._more.setMenu(self._pdf_more_menu if self._mode == WorkspaceMode.PDF else menu)
+        if self._mode == WorkspaceMode.PDF:
+            self._more.setMenu(self._pdf_more_menu)
+        elif self._mode == WorkspaceMode.AFP and self._afp_more_menu is not None:
+            self._more.setMenu(self._afp_more_menu)
+        else:
+            self._more.setMenu(menu)
+
+    def set_afp_toolbar(self, toolbar: QWidget, menu: QMenu, fit: Callable[[int], None]) -> None:
+        self._afp_toolbar, self._afp_more_menu, self._fit_afp_toolbar = toolbar, menu, fit
+        self.layout().insertWidget(self._afp_toolbar_index, toolbar)
+        self.refresh_afp_layout()
+
+    def set_workspace_busy(self, mode: str, busy: bool) -> None:
+        self.mode_switcher.set_busy(mode, busy)
+        self.refresh_afp_layout()
+
+    def refresh_afp_layout(self) -> None:
+        if self._afp_toolbar is None:
+            return
+        active = self._mode == WorkspaceMode.AFP
+        self._afp_toolbar.setVisible(active)
+        if not active:
+            return
+
+        layout = self.layout()
+        margins = layout.contentsMargins()
+        # The stretch after the AFP tools stays empty for native window dragging.
+        drag_gap = S.XXL
+        available = self.width() - margins.left() - margins.right() - drag_gap
+        for index in range(layout.count()):
+            item = layout.itemAt(index)
+            widget = item.widget()
+            if widget is self._afp_toolbar:
+                continue
+            if widget is None:
+                available -= item.sizeHint().width()
+            elif not widget.isHidden():
+                widget.ensurePolished()
+                preferred = max(widget.minimumWidth(), widget.minimumSizeHint().width(), widget.sizeHint().width())
+                available -= min(widget.maximumWidth(), preferred) + layout.spacing()
+        self._fit_afp_toolbar(max(0, available))
 
     def add_settings_action(self, action: QAction) -> None:
         """Keep optional application actions beside settings across mode changes."""
@@ -409,12 +459,20 @@ class CommandBar(QWidget):
 
     def set_mode(self, mode):
         self._mode = WorkspaceMode(mode)
-        self._update_compact_state()
+        afp_title = self._mode == WorkspaceMode.AFP and self._afp_toolbar is not None
+        layout = self.layout()
+        for spacer, size in self._mode_gaps:
+            spacer.changeSize(0 if afp_title else size, 0, spacer.sizePolicy().horizontalPolicy())
+        layout.invalidate()
         self.mode_switcher.set_mode(mode)
+        self._update_compact_state()
 
     def _update_compact_state(self) -> None:
         width = self.width()
         pdf = self._mode == WorkspaceMode.PDF
+        afp_title = self._mode == WorkspaceMode.AFP and self._afp_toolbar is not None
+        margin = S.SM if afp_title and width < 800 else S.MD
+        self.layout().setContentsMargins(margin, S.XS, margin, S.XS)
         if self._designer_action is not None:
             afp_button = self.mode_switcher.buttons.get(WorkspaceMode.AFP)
             # Leave room for the PDF canvas tools, print and preferences before
@@ -443,6 +501,7 @@ class CommandBar(QWidget):
         self._work.setVisible(pdf and width >= 1250)
         self._diagnostics.setVisible(pdf and width >= 1180)
         self._theme.setVisible(width >= 1160)
+        self.refresh_afp_layout()
 
     def _button(self, icon_name: str, tooltip: str, signal) -> MotionIconButton:
         button = MotionIconButton(icon_name, tooltip, D.ICON_MD)
@@ -529,3 +588,4 @@ class CommandBar(QWidget):
         ):
             button.refresh_icon()
         self._app_icon.setPixmap(brand_pixmap(24))
+        self.refresh_afp_layout()

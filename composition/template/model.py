@@ -103,6 +103,7 @@ class Element:
     # Explicit repairs apply only when the primary face lacks that exact code point.
     glyph_repairs: dict[str, FontSpec] = field(default_factory=dict)
     rules: ElementRules = field(default_factory=ElementRules)
+    min_text_size_pt: float | None = None
 
 
 @dataclass
@@ -204,7 +205,11 @@ class Template:
         return (element for page in self.pages for element in page.elements)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        value = asdict(self)
+        for page in value["pages"]:
+            for element in page["elements"]:
+                omit_inactive_text_fit(element)
+        return value
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> Template:
@@ -282,6 +287,11 @@ def canonical_codepoint(value: str) -> str:
     if code > 0x10FFFF or 0xD800 <= code <= 0xDFFF or code < 32 or 0x7F <= code <= 0x9F:
         raise CompositionError("Choose a printable Unicode scalar value.")
     return f"U+{code:04X}"
+
+
+def omit_inactive_text_fit(element: dict) -> None:
+    if element.get("min_text_size_pt") is None:
+        element.pop("min_text_size_pt", None)
 
 
 def _number(value: object, label: str, low: float, high: float) -> None:
@@ -436,6 +446,10 @@ def validate_template(template: Template, *, check_assets: bool = True) -> None:
         if not isinstance(element.vertical_align, str) or element.vertical_align not in {"top", "center", "bottom"}:
             raise CompositionError("Vertical alignment must be top, center or bottom.")
         _number(element.font.size_pt, "Font size", 1, 500)
+        if element.min_text_size_pt is not None:
+            if element.type != "text":
+                raise CompositionError("Minimum fitted text size applies only to plain text objects.")
+            _number(element.min_text_size_pt, "Minimum fitted text size", 6, element.font.size_pt)
         _number(element.line_spacing, "Line spacing", 0.5, 5)
         _number(element.stroke_pt, "Line width", 0.1, 20)
         _number(element.barcode_module_mm, "Barcode module size", 0.1, 5)

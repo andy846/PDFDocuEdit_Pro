@@ -163,6 +163,18 @@ def _issue(exc, envelope=0, page=0, *, source_page=0):
         "object" if obj else "media" if "media" in reason.lower() else "settings", source_page=source_page))
 
 
+def _text_fits(renderer, selections, page):
+    fits = []
+    for element, selection in selections:
+        try:
+            detail = renderer.check_text_fit(element, selection)
+        except CompositionError as exc:
+            raise CompositionError(f"Envelope {page.envelope}, output page {page.output_page}, object {element.id}: {exc}") from exc
+        if detail:
+            fits.append(detail)
+    return fits
+
+
 def _barcodes(elements, plans, values):
     results = []
     for element in elements:
@@ -304,6 +316,10 @@ def create_review(directory, raw, *, progress=None, is_cancelled=None, session=N
                     renderer.prepare_fonts(records.records(), fonts, progress, is_cancelled,
                                            audit_path=folder / "glyph-repairs.csv")
                 profile_objects = [e.barcode_profile for e in template.all_elements() if e.barcode_profile]
+                fit_by_page = {
+                    index: [element for element in page.elements if element.min_text_size_pt is not None]
+                    for index, page in enumerate(template.pages)
+                }
             else:
                 spec = EnvelopeSpec.from_dict(context.job["project"])
                 if spec.needs_source_review or spec.needs_detection_review:
@@ -331,6 +347,7 @@ def create_review(directory, raw, *, progress=None, is_cancelled=None, session=N
                     renderer.renderer.prepare_fonts(page_records(spec, plan, context.job["job_id"], is_cancelled, external),
                         fonts, progress, is_cancelled, audit_path=folder / "glyph-repairs.csv")
                 profile_objects = [o.profile.to_dict() for o in spec.objects if o.profile]
+                overlay_has_fit = any(obj.element.min_text_size_pt is not None for obj in spec.objects)
             if context.kind == "template" and context.job.get("record_store"):
                 source_db = stack.enter_context(closing(sqlite3.connect(context.job["record_store"])))
             elif context.kind == "overlay" and context.external_data:
@@ -339,6 +356,8 @@ def create_review(directory, raw, *, progress=None, is_cancelled=None, session=N
                 source_db = None
             provenance_db = (stack.enter_context(closing(sqlite3.connect(context.external_database)))
                              if context.external_database else None)
+            fit_count = 0
+            first_fit = None
             for envelope in range(1, plan.envelopes + 1):
                 if context.kind == "overlay" and provider_audit is not None:
                     provider_audit.capture = False
@@ -361,20 +380,35 @@ def create_review(directory, raw, *, progress=None, is_cancelled=None, session=N
                     check_cancel(is_cancelled)
                     current = plan.page(envelope, index)
                     fields = current.fields(context.job["job_id"])
+                    page_fits = []
                     if context.kind == "template":
                         values = sequence_record(template, record, envelope, current.role)
                         marks = (_barcodes(template.pages[current.role].elements, renderer.plans, values)
                                  if current.source_page is not None else [])
+                        if current.source_page is not None and (fitting := fit_by_page[current.role]):
+                            page_fits = _text_fits(renderer, (
+                                (element, renderer.plans[element.id].resolve(values)) for element in fitting
+                            ), current)
                     else:
                         values = page_values(spec, current, context.job["job_id"], external)
                         selected = renderer.selections(values, spec.source.page_geometry(current))
                         marks = _barcodes([e for e, _, _ in selected], renderer.renderer.plans, values)
+                        if overlay_has_fit:
+                            page_fits = _text_fits(renderer.renderer, (
+                                (element, selection) for element, _obj, selection in selected
+                                if element.min_text_size_pt is not None
+                            ), current)
                     page_row = {"output_page": current.output_page, "envelope": envelope,
                         "sheet": fields["SheetNo"], "job_sheet": fields["JobSheetNo"], "side": fields["Side"],
                         "source_page": current.source_page, "template_page": current.role + 1 if context.kind == "template" and current.source_page else None,
                         "stock": getattr(current, "stock", "") or "Not assigned", "blank": current.source_page is None,
                         "reason": getattr(current, "reason", "Envelope-end blank back" if current.source_page is None else "Source content"),
                         "barcodes": marks, "values": {k: v for k, v in values.items() if k != CONTEXT_KEY}}
+                    if page_fits:
+                        page_row["text_fits"] = page_fits
+                        fit_count += len(page_fits)
+                        if first_fit is None:
+                            first_fit = (envelope, current.output_page, page_fits[0])
                     if current.source_page is not None:
                         if context.kind == "overlay":
                             page_row.update(source_file=spec.source.path, original_page=current.source_page)
@@ -395,6 +429,12 @@ def create_review(directory, raw, *, progress=None, is_cancelled=None, session=N
             summary["font_substitutions"] = engine.repair_summary.get("occurrences", 0)
             summary["conditional_objects"] = engine.rule_summary.get("configured_objects", 0)
             summary["hidden_objects"] = engine.rule_summary.get("hidden_occurrences", 0)
+            if first_fit:
+                envelope, output_page, detail = first_fit
+                summary["text_fit_occurrences"] = fit_count
+                issues.append(asdict(ReviewIssue("warning",
+                    f"{fit_count:,} text box occurrence(s) fitted. First example on output page {output_page:,} uses {detail['size_pt']:g} pt.",
+                    envelope=envelope, output_page=output_page, object_id=detail["object"], action="object")))
             if engine.repair_summary.get("occurrences"):
                 summary["font_report"] = str(folder / "glyph-repairs.csv")
                 issues.append(asdict(ReviewIssue("warning", f"Automatic font substitutions: {engine.repair_summary['occurrences']} occurrence(s). Review glyph-repairs.csv.", action="font")))

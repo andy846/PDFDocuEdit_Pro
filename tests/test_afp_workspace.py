@@ -6,13 +6,22 @@ from pathlib import Path
 
 import pytest
 from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
-from PyQt6.QtGui import QContextMenuEvent, QDragEnterEvent, QDragMoveEvent, QDropEvent, QKeySequence
+from PyQt6.QtGui import (
+    QContextMenuEvent,
+    QDragEnterEvent,
+    QDragLeaveEvent,
+    QDragMoveEvent,
+    QDropEvent,
+    QKeySequence,
+)
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox, QTabBar
+from PyQt6.QtWidgets import QApplication, QFileDialog, QFrame, QMessageBox, QPushButton, QTabBar
 
+from afp import engineering_ui
 from afp.search_ui import SearchPanel
 from afp.workspace import table
 from tests.composition import test_workspace_modes as shared
+from tests.test_afp_engineering import engineering_fixture, make_font_source, make_grouped_afp, mixed_groups
 from tests.test_afp_supervisor import wait_for
 from tests.test_afp_worker import ENGINE, PYTHON, mixed_media_source, synthetic
 from ui.bottom_bar import BottomBar
@@ -38,6 +47,381 @@ def _drop_urls(target, urls, actions=Qt.DropAction.CopyAction | Qt.DropAction.Mo
     return enter, drop
 
 
+def test_afp_uses_shared_title_row_and_overflow_on_windows(window):
+    controller = window._mode_controller
+    controller.set_animations_enabled(False)
+    window.resize(640, 580)
+    controller.request_mode("afp")
+    bar, host = window.command_bar, controller.afp_host
+    QApplication.processEvents()
+    assert bar.isAncestorOf(host.open_button)
+    assert bar._more.menu() is host.tools_menu and not host.tools_button.isVisible()
+    assert host.empty.geometry().top() == 0
+    assert not host.search.isVisible()
+    assert host.open_button.isVisible()
+    assert host.batch_menu.menuAction() in host.tools_menu.actions()
+    assert host.actions["open"] in host.tools_menu.actions()
+    assert host.actions["find"] in host.tools_menu.actions()
+    assert bar.rect().contains(bar._window_controls.geometry())
+    assert bar.rect().contains(bar.mode_switcher.geometry())
+
+    window.resize(760, 580)
+    QApplication.processEvents()
+    assert host.open_button.isVisible() and host.find_button.isVisible()
+    assert not host.search.isVisible()
+
+    window.resize(1700, 760)
+    QApplication.processEvents()
+    assert host.open_button.isVisible() and host.batch_button.isVisible()
+    assert bar.isAncestorOf(host.search) and host.search.isVisible()
+    assert host.empty.geometry().top() == 0
+    controller.request_mode("pdf")
+    assert not host.toolbar.isVisible() and not host.search.isVisible()
+    assert bar._more.menu() is bar._pdf_more_menu and bar._open.isVisible()
+
+
+def test_afp_retains_local_toolbar_with_native_title(window, monkeypatch):
+    monkeypatch.setattr(window, "_integrated_chrome", False)
+    window.command_bar.set_integrated_chrome(False)
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+    QApplication.processEvents()
+    assert host.isAncestorOf(host.toolbar) and host.tools_button.isVisible()
+    assert host.search.isVisible() and host.empty.geometry().top() == host.toolbar.height()
+    assert window.command_bar._more.menu() is window.command_bar._main_menu_button.menu()
+
+
+@pytest.mark.skipif(not PYTHON.exists(), reason="Independent AFP development runtime not provisioned")
+def test_afp_engineering_review_saves_verified_bundle(window, tmp_path, monkeypatch):
+    controller = window._mode_controller
+    controller.set_animations_enabled(False)
+    controller.request_mode("afp")
+    host = controller.afp_host
+    source = tmp_path / "source.afp"
+    make_grouped_afp(source)
+    pane = host.open_path(source)
+    wait_for(lambda: pane.session.state == "ready")
+    host.actions["resource_manager"].trigger()
+    dialog = pane.engineering_dialog
+    wait_for(lambda: dialog.waiting is None)
+    assert dialog.isVisible() and dialog.tabs.currentIndex() == 0
+    host.actions["organizer"].trigger()
+    wait_for(lambda: dialog.waiting is None)
+    assert dialog.group_rows.rowCount() == 3
+    dialog.selection.setText("3, 1")
+    dialog.review.click()
+    wait_for(lambda: dialog.waiting is None)
+    assert dialog.export.isEnabled(), dialog.status.text()
+    destination = tmp_path / "delivery"
+
+    def leave_while_choosing(*_args, **_kwargs):
+        controller.request_mode("pdf")
+        return str(destination), ""
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", leave_while_choosing)
+    dialog.export.click()
+    assert not destination.exists() and dialog.waiting is None
+    controller.request_mode("afp")
+    host.actions["organizer"].trigger()
+    wait_for(lambda: dialog.waiting is None)
+    dialog.review.click()
+    wait_for(lambda: dialog.waiting is None)
+    assert dialog.export.isEnabled(), dialog.status.text()
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args, **_kwargs: (str(destination), ""))
+    dialog.export.click()
+    wait_for(destination.exists)
+    wait_for(lambda: dialog.task is None)
+    assert {path.name for path in destination.iterdir()} == {
+        "Derived.afp", "Engineering_Report.xlsx", "Verification.json",
+    }
+    assert source.exists() and "Saved" in dialog.status.text()
+    dialog.close()
+    host.close_tab(host.tabs.indexOf(pane))
+    wait_for(lambda: host.tabs.count() == 0)
+
+
+@pytest.mark.skipif(not PYTHON.exists(), reason="Independent AFP development runtime not provisioned")
+@pytest.mark.parametrize("kind", ["merge", "replace", "replace_overlay", "replace_segment", "replace_font"])
+def test_afp_pair_review_delivery_and_source_changes(window, tmp_path, monkeypatch, kind):
+    controller = window._mode_controller
+    controller.set_animations_enabled(False)
+    controller.request_mode("afp")
+    host = controller.afp_host
+    source, other = tmp_path / "left.afp", tmp_path / "right.afp"
+    graphic = kind in {"replace_overlay", "replace_segment"}
+    if kind == "replace_font":
+        make_font_source(source, "source")
+        make_font_source(other, "replacement")
+    elif graphic:
+        engineering_fixture(source, kind)
+        engineering_fixture(other, kind, "replacement")
+    else:
+        mixed_groups(source)
+        mixed_groups(other, 2 if kind == "replace" else 3, suffix="B")
+    second = host.open_path(other)
+    pane = host.open_path(source)
+    wait_for(lambda: pane.session.state == second.session.state == "ready")
+    host.actions["resource_manager" if kind != "merge" else "organizer"].trigger()
+    dialog = pane.engineering_dialog
+    wait_for(lambda: dialog.waiting is None)
+    if graphic or kind == "replace_font":
+        name = "STAMP" if graphic else "FONT0001"
+        row = next(i for i, item in enumerate(dialog.resource_rows.rows)
+                   if item.get("name") == name and item["role"] == "Definition")
+        dialog.resource_table.selectRow(row)
+        dialog.replace_map.click()
+        assert dialog.operation.currentData() == kind and dialog.medium_map.text() == name
+    elif kind == "replace":
+        row = next(i for i, item in enumerate(dialog.resource_rows.rows)
+                   if item.get("name") == "BLUE" and item["role"] == "Definition")
+        dialog.resource_table.selectRow(0)
+        assert not dialog.replace_map.isEnabled()
+        dialog.resource_table.selectRow(row)
+        assert dialog.replace_map.isEnabled(), dialog.status.text()
+        dialog.replace_map.click()
+        assert dialog.medium_map.text() == "BLUE" and dialog.tabs.currentIndex() == 1
+    else:
+        dialog.operation.setCurrentIndex(dialog.operation.findData("merge"))
+    wait_for(lambda: dialog.waiting is None)
+    assert dialog.peer.count() == 2 and not dialog.review.isEnabled()
+    dialog.peer.setCurrentIndex(1)
+    assert dialog.peer_snapshot() is second.session.snapshot and dialog.review.isEnabled()
+    if kind == "replace":
+        # A focus-only change must not silently replace the resource chosen in Resource Manager.
+        selection = dialog.groups.selectionModel()
+        selection.setCurrentIndex(dialog.group_rows.index(0, 0), selection.SelectionFlag.NoUpdate)
+        assert dialog.medium_map.text() == "BLUE"
+        dialog.groups.selectRow(0)
+        assert dialog.medium_map.text() == "WHITE"
+        dialog.medium_map.setText("TOOLONG01")
+        dialog.review.click()
+        assert "eight characters" in dialog.status.text() and not dialog.export.isEnabled()
+        dialog.medium_map.setText("BLUE")
+    dialog.review.click()
+    wait_for(lambda: dialog.waiting is None)
+    assert dialog.export.isEnabled(), dialog.status.text()
+    expected = {"replace_font": "FONT0001", "replace": "0x02", "merge": "10 pages"}
+    assert expected.get(kind, "4 affected pages") in dialog.status.text()
+    dialog.peer.setCurrentIndex(0)
+    assert not dialog.export.isEnabled()
+    dialog.peer.setCurrentIndex(1)
+    dialog.review.click()
+    wait_for(lambda: dialog.waiting is None)
+    destination = tmp_path / "valid"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args, **_kwargs: (str(destination), ""))
+    dialog.export.click()
+    wait_for(lambda: dialog.waiting is None and dialog.task is None)
+    assert (destination / "Derived.afp").is_file(), dialog.status.text()
+    assert "Saved" in dialog.status.text()
+    destination = tmp_path / "changed"
+    other.write_bytes(source.read_bytes())
+    dialog.export.click()
+    wait_for(lambda: dialog.waiting is None and dialog.task is None)
+    assert not destination.exists() and "changed" in dialog.status.text().lower()
+    assert not dialog.export.isEnabled()
+    host.close_tab(host.tabs.indexOf(second))
+    wait_for(lambda: host.tabs.count() == 1)
+    assert not dialog.isVisible() and dialog.approved is None
+    host.close_tab(host.tabs.indexOf(pane))
+    wait_for(lambda: host.tabs.count() == 0)
+
+
+@pytest.mark.skipif(not PYTHON.exists(), reason="Independent AFP development runtime not provisioned")
+def test_afp_resource_query_keeps_filter_and_pagination_consistent(window, tmp_path, monkeypatch):
+    controller = window._mode_controller
+    controller.set_animations_enabled(False)
+    controller.request_mode("afp")
+    host = controller.afp_host
+    source = tmp_path / "resources.afp"
+    make_grouped_afp(source)
+    pane = host.open_path(source)
+    wait_for(lambda: pane.session.state == "ready")
+    host.actions["resource_manager"].trigger()
+    dialog = pane.engineering_dialog
+    wait_for(lambda: dialog.waiting is None)
+
+    sent = []
+    monkeypatch.setattr(pane, "submit", lambda operation, payload: sent.append((operation, payload)))
+    find_button = next(button for button in dialog.findChildren(QPushButton) if button.text() == "Find Resources")
+    dialog.resource_filter.setText("STOCK")
+    find_button.click()
+    assert len(sent) == 1
+    assert not dialog.resource_filter.isEnabled() and not find_button.isEnabled()
+    dialog.receive("resource_inventory", {"engineering_sequence": dialog.sequence, "items": [],
+                                           "total": 101, "next_cursor": 100})
+    dialog.next.click()
+    assert sent[-1][1]["cursor"] == 100
+    assert sent[-1][1]["resource"] == "STOCK"
+    dialog.receive("error", {"operation": "resource_inventory", "engineering_sequence": dialog.sequence,
+                             "message": "Read failed"})
+    assert dialog.cursors[0] == 0 and dialog.next.isEnabled()
+    assert dialog.resource_filter.isEnabled() and find_button.isEnabled()
+    dialog.close()
+
+
+@pytest.mark.skipif(not PYTHON.exists(), reason="Independent AFP development runtime not provisioned")
+def test_afp_engineering_clears_pending_dialog_when_leaving_workspace(window, tmp_path, monkeypatch):
+    controller = window._mode_controller
+    controller.set_animations_enabled(False)
+    controller.request_mode("afp")
+    host = controller.afp_host
+    source = tmp_path / "groups.afp"
+    make_grouped_afp(source)
+    pane = host.open_path(source)
+    wait_for(lambda: pane.session.state == "ready")
+    submitted = []
+    monkeypatch.setattr(pane, "submit", lambda operation, payload: submitted.append((operation, payload)))
+    host.actions["organizer"].trigger()
+    dialog = pane.engineering_dialog
+    assert dialog.waiting == "engineering_groups"
+    controller.request_mode("pdf")
+    assert dialog.waiting is None and not dialog.isVisible()
+    controller.request_mode("afp")
+    host.actions["organizer"].trigger()
+    assert len(submitted) == 2 and submitted[0][1]["sequence"] != submitted[1][1]["sequence"]
+    host._result(pane, "error", {"operation": "engineering_groups", "message": "Old reply",
+                                 "engineering_sequence": submitted[0][1]["sequence"]})
+    assert dialog.waiting == "engineering_groups" and "Old reply" not in dialog.status.text()
+    dialog.selection.setText("1")
+    pane.session._fail("AFP worker stopped")
+    assert dialog.waiting is None and not dialog.review.isEnabled() and not dialog.export.isEnabled()
+    assert dialog.close_button.isEnabled() and dialog.close_button.text() == "Close"
+    dialog.close()
+
+
+def test_afp_engineering_chooses_local_output_for_network_source(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    source = Path(r"\\server\share\job.afp")
+    pane = SimpleNamespace(session=SimpleNamespace(source=source))
+    dialog = engineering_ui.EngineeringDialog(pane, table, None, None)
+    seen = []
+    monkeypatch.setattr(engineering_ui.QStandardPaths, "writableLocation", lambda _: str(tmp_path))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName",
+                        lambda _self, _label, default, **_options: (seen.append(Path(default)) or "", ""))
+    try:
+        dialog._export()
+        assert seen == [tmp_path / "job - AFP Engineering"]
+    finally:
+        dialog.deleteLater()
+
+
+@pytest.mark.skipif(not PYTHON.exists(), reason="Independent AFP development runtime not provisioned")
+def test_compact_afp_search_uses_existing_action_and_retains_tab_state(window, tmp_path, monkeypatch):
+    controller = window._mode_controller
+    controller.set_animations_enabled(False)
+    window.resize(640, 580)
+    controller.request_mode("afp")
+    host = controller.afp_host
+    first, second = tmp_path / "first.afp", tmp_path / "second.afp"
+    for path in (first, second):
+        path.write_bytes(synthetic())
+    pane = host.open_path(first)
+    wait_for(lambda: pane.session.state == "ready")
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window)
+    pane.preview.setFocus()
+    assert not host.search.isVisible()
+
+    QTest.keyClick(pane.preview, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+    assert host.search.hasFocus() and host.search.isVisibleTo(host)
+    host.search_source.setCurrentIndex(host.search_source.findData("index"))
+    host.search.setText("test account")
+    queries = []
+    monkeypatch.setattr(pane.search_panel, "start", queries.append)
+    QTest.keyClick(host.search, Qt.Key.Key_Return)
+    assert queries == ["test account"] and host.search.isVisible()
+    QTest.keyClick(host.search, Qt.Key.Key_Escape)
+    assert not host.search.isVisible() and pane.preview.hasFocus()
+
+    other = host.open_path(second)
+    wait_for(lambda: other.session.state == "ready")
+    assert host.search_source.currentData() == "text" and not host.search.text()
+    host.tabs.setCurrentWidget(pane)
+    assert host.search_source.currentData() == "index" and host.search.text() == "test account"
+    host.actions["find"].trigger()
+    assert host.search.isVisible()
+    window.resize(1700, 760)
+    QApplication.processEvents()
+    assert window.command_bar.isAncestorOf(host.search) and host.search.hasFocus()
+    assert host.search.text() == "test account"
+    window.resize(640, 580)
+    QApplication.processEvents()
+    assert host.search.isVisibleTo(host) and host.search.hasFocus()
+    controller.request_mode("pdf")
+    controller.request_mode("afp")
+    assert not host.search.isVisible() and host.search.text() == "test account"
+    window.resize(1700, 760)
+    QApplication.processEvents()
+    host.actions["find"].trigger()
+    assert host.search.hasFocus()
+    pane.preview.setFocus()
+    window.resize(640, 580)
+    QApplication.processEvents()
+    assert not host.search.isVisible() and pane.preview.hasFocus()
+
+
+def test_welcome_opens_existing_actions_without_an_afp_document(window, monkeypatch):
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+    assert host.empty.isVisible() and host.bottom_bar.isHidden()
+    buttons = {button.text(): button for button in host.empty.findChildren(QPushButton)}
+    assert set(buttons) == {"Open AFP…", "Convert AFP to PDF…", "Batch AFP Report…"}
+    opened = []
+
+    def cancel_open(*args):
+        opened.append(args[1])
+        return "", ""
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", cancel_open)
+    QTest.keyClick(buttons["Open AFP…"], Qt.Key.Key_Space)
+    assert opened == ["Open AFP document"]
+    assert host.tabs.count() == 0 and host.empty.isVisible()
+
+    for label, attribute in (("Convert AFP to PDF…", "batch_pdf_dialog"), ("Batch AFP Report…", "batch_dialog")):
+        buttons[label].click()
+        dialog = getattr(host, attribute)
+        assert dialog.isVisible()
+        with monkeypatch.context() as active_job:
+            active_job.setattr(dialog.job, "busy", True)
+            dialog.reject()
+            assert not dialog.isVisible()
+            buttons[label].click()
+            assert getattr(host, attribute) is dialog and dialog.isVisible() and dialog.job.busy
+        dialog.close()
+
+    controller.request_mode("pdf")
+    assert not host.empty.isVisible()
+    assert all(not button.isEnabled() for button in buttons.values())
+    controller.request_mode("afp")
+    assert host.empty.isVisible() and all(button.isEnabled() for button in buttons.values())
+    host.set_access(False)
+    assert all(not button.isEnabled() for button in buttons.values())
+    assert host.empty._hint.isHidden()
+    host.set_access(True)
+    assert all(button.isEnabled() for button in buttons.values()) and host.empty._hint.isVisible()
+    assert host.shutdown()
+    assert all(not button.isEnabled() for button in buttons.values())
+
+
+def test_welcome_highlights_valid_drag_and_clears_on_leave(window, tmp_path):
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+    zone = host.empty.findChild(QFrame, "emptyDropZone")
+    assert zone is not None
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(tmp_path / "document.AFP"))])
+    event = QDragEnterEvent(QPoint(5, 5), Qt.DropAction.CopyAction, mime,
+                           Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(zone, event)
+    assert event.isAccepted() and zone.property("dragActive")
+    QApplication.sendEvent(host, QDragLeaveEvent())
+    assert not zone.property("dragActive")
+
+
 def test_drop_afp_on_empty_workspace_and_existing_preview(window, tmp_path, monkeypatch):
     controller = window._mode_controller
     controller.request_mode("afp")
@@ -56,6 +440,7 @@ def test_drop_afp_on_empty_workspace_and_existing_preview(window, tmp_path, monk
     assert drop.dropAction() == Qt.DropAction.CopyAction
     assert [session.source for session in queued] == [first, remote]
     assert host.tabs.count() == 2
+    assert host.empty.isHidden() and host.bottom_bar.isVisible()
     assert controller.modes.mode == WorkspaceMode.AFP
 
     preview = host.current.preview.viewport()
@@ -64,6 +449,10 @@ def test_drop_afp_on_empty_workspace_and_existing_preview(window, tmp_path, monk
     assert host.tabs.count() == 2 and len(queued) == 2
     assert host.current.session.source == first
     assert first.read_bytes() == synthetic()
+    host.close_tab(0)
+    assert host.tabs.count() == 1 and host.empty.isHidden()
+    host.close_tab(0)
+    assert host.tabs.count() == 0 and host.empty.isVisible() and host.bottom_bar.isHidden()
 
 
 @pytest.mark.skipif(not PYTHON.exists(), reason="Independent AFP development runtime not provisioned")

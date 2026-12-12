@@ -9,6 +9,7 @@ from .snapshot import local_file, no_reparse
 
 MAX_ARTIFACT = 128 * 1024 * 1024
 MAX_PDF_BYTES = 2_000_000_000
+MAX_NATIVE_AFP_BYTES = 2_000_000_000
 EXPORT_ARTIFACT = re.compile(r"[0-9a-f]{32}\.(?:csv|xlsx|json)")
 RENDER_ARTIFACT = re.compile(r"[0-9a-f]{32}\.png")
 PDF_ARTIFACT = re.compile(r"[0-9a-f]{32}\.pdf")

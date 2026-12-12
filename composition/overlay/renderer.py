@@ -79,13 +79,13 @@ def page_records(spec, plan, job_id, is_cancelled=None, external_values=None):
 
 
 class OverlayRenderer:
-    def __init__(self, spec, *, auto_repair=True, fallback_directory=None, is_cancelled=None):
+    def __init__(self, spec, *, auto_repair=True, fallback_directory=None, is_cancelled=None, text_fits=None):
         self.spec = spec
         from composition.pdf_source.classification import rows_for_spec
         self.classifications = rows_for_spec(spec)
         self._profiles_checked = False
         self.renderer = Renderer(render_template(spec), auto_repair=auto_repair,
-                                 fallback_directory=fallback_directory, is_cancelled=is_cancelled)
+                                 fallback_directory=fallback_directory, is_cancelled=is_cancelled, text_fits=text_fits)
         self.elements = list(self.renderer.template.elements)
         self.renderer.plans = {element.id: ScopedPlan(element, obj)
                                for element, obj in zip(self.elements, spec.objects, strict=True)}
@@ -130,7 +130,8 @@ class OverlayRenderer:
         layer = layers.new_page(width=geometry["width_pt"], height=geometry["height_pt"])
         self.renderer.paint_elements(layer, [element for element, _obj, _value in selected], fields,
                                      page_plan.envelope,
-                                     context=f"source page {page_plan.source_page}, output page {page_plan.output_page}")
+                                     context=f"source page {page_plan.source_page}, output page {page_plan.output_page}",
+                                     selections={element.id: selection for element, _obj, selection in selected})
         for element, obj, value in selected:
             if element.type in ("qr", "code128", "i25"):
                 marks.append({"output_page": page_plan.output_page, "source_page": page_plan.source_page,
@@ -171,7 +172,7 @@ class OverlayRenderer:
         return marks
 
 
-def render_preview(spec, envelope, print_page, *, auto_repair=True, external_values=None):
+def render_preview(spec, envelope, print_page, *, auto_repair=True, external_values=None, text_fits=None):
     spec.validate()
     source_path=Path(spec.source.path)
     if _stat(source_path) != (spec.source.size,spec.source.mtime_ns):
@@ -179,7 +180,7 @@ def render_preview(spec, envelope, print_page, *, auto_repair=True, external_val
     plan=overlay_plan(spec).page(envelope,print_page)
     fields=page_values(spec,plan,"preview",external_values)
     with fitz.open(source_path) as source, fitz.open() as output, fitz.open() as layers, OverlayRenderer(
-        spec,auto_repair=auto_repair,
+        spec,auto_repair=auto_repair,text_fits=text_fits,
     ) as renderer:
         if source.page_count != spec.source.pages:
             raise CompositionError("Source page count changed since inspection.")

@@ -16,6 +16,7 @@ from .artifacts import (
     discard_render_artifact,
 )
 from .contracts import (
+    ENGINEERING_OPERATIONS,
     PAGE_OPERATIONS,
     RENDER_OPERATIONS,
     SEARCH_OPERATIONS,
@@ -184,6 +185,8 @@ class Session(QObject):
                     payload["media_sequence"] = self._request["payload"].get("sequence")
                 if operation in SEARCH_OPERATIONS and kind in {"result", "error"}:
                     payload["search_sequence"] = self._request["payload"].get("sequence")
+                if operation in ENGINEERING_OPERATIONS and kind in {"result", "error"}:
+                    payload["engineering_sequence"] = self._request["payload"].get("sequence")
                 if not self.supervisor.access_allowed:
                     if kind in {"result", "error"}:
                         if kind == "result" and self.applying_profile():
@@ -196,6 +199,10 @@ class Session(QObject):
                             discard_render_artifact(self.snapshot.directory, payload.get("artifact"), self.snapshot.sha256)
                         if kind == "result" and operation == "print_pdf_render":
                             discard_pdf_artifact(self.snapshot.directory, payload.get("artifact"), self.snapshot.sha256)
+                        if kind == "result" and operation == "engineering_export":
+                            from .engineering_output import discard_engineering
+
+                            discard_engineering(self.snapshot, payload)
                         self._request = None
                         self.deadline_timer.stop()
                         self.cancel_timer.stop()

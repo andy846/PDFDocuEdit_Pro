@@ -25,6 +25,24 @@ is a separate Windows workspace for AFP inspection and conversion. Documents
 and customer data are processed locally. The current production distribution
 supports Windows x64, with an account-enabled Apple Silicon Mac testing build (not Apple notarized).
 
+## New in v3.40.0 — AFP Engineering and Document Designer
+
+* AFP Studio opens with a welcome page. Its title bar follows PDF Workspace
+  and leaves more space for the page preview.
+* Open **AFP Studio → ⋯ → AFP Organizer…** to arrange Page Groups, extract
+  complete Documents, review copy ranges and trays, or join two AFP files.
+  For supported simplex Documents, choose **Rename Conflicting Medium Maps**
+  to keep both sources' media definitions when names collide.
+* Open both sources and select a definition in **Resource Manager**. Use
+  **Replace selected resource…** to review supported CALL TRAY changes, text
+  Overlays, Page Segments or embedded TrueType faces. **Review output**
+  checks the plan before **Save AFP bundle…** writes a derived AFP, an Excel
+  mapping report and verification results.
+* In **Document Designer**, enable **Text layout → Shrink to fit** for a text
+  object and set its minimum font size. Production Review lists the fitted
+  size and identifies text that still overflows. Record Preview, Mail Merge
+  and PDF Overlay reuse calculations within each render or generation job.
+
 ## New in v3.34.0 — Faster extraction and verified PDF sources
 
 * **Extract Text Region** and Visual Workflow **Extract Regions** share page

@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 
 import pymupdf as fitz
@@ -30,6 +31,20 @@ def rgb(value: str):
     return tuple(int(value[index:index + 2], 16) / 255 for index in (1, 3, 5))
 
 
+class TextBoxOverflow(CompositionError):
+    """A layout constraint that can be retried at a smaller point size."""
+
+
+@dataclass(frozen=True, slots=True)
+class TextLayout:
+    lines: list[str]
+    size: float
+    baseline: float
+    step: float
+    ascender: float
+    clipped: bool
+
+
 def wrap_text(text: str, font: fitz.Font, size: float, width: float, *, allow_narrow=False) -> list[str]:
     """Wrap at words, splitting long tokens/CJK sequences at glyph boundaries."""
     result = []
@@ -45,7 +60,7 @@ def wrap_text(text: str, font: fitz.Font, size: float, width: float, *, allow_na
                 word = word.lstrip()
             for character in word:
                 if not allow_narrow and font.text_length(character, fontsize=size) > width + 0.001:
-                    raise CompositionError("Text box is narrower than a character.")
+                    raise TextBoxOverflow("Text box is narrower than a character.")
                 if line and font.text_length(line + character, fontsize=size) > width + 0.001:
                     result.append(line)
                     line = ""
@@ -57,17 +72,20 @@ def wrap_text(text: str, font: fitz.Font, size: float, width: float, *, allow_na
 class Renderer:
     """Owns its font/background resources inside one process; no GUI state."""
 
-    def __init__(self, template: Template, *, page_index=None, design=False, auto_repair=False, fallback_directory=None, is_cancelled=None):
+    def __init__(self, template: Template, *, page_index=None, design=False, auto_repair=False,
+                 fallback_directory=None, is_cancelled=None, text_fits=None, print_plan=None):
         validate_template(template)
         if page_index is not None and (type(page_index) is not int or not 0 <= page_index < len(template.pages)):
             raise CompositionError("Template page number is out of range.")
         self.resource_pages = template.pages if page_index is None else [template.pages[page_index]]
         self.preview_page_index = page_index
         self.template = template
-        self.media_plan = None
+        self.print_plan = print_plan
+        self._render_pattern = None
         self.barcode_marks = []
         self.design = design
         self.layout_issues = []
+        self.text_fits = text_fits
         self.plans = {element.id: ElementPlan(element) for spec in self.resource_pages for element in spec.elements}
         self.tokens = {key: plan.tokens for key, plan in self.plans.items() if plan.tokens}
         self.rule_summary = {"configured_objects": sum(plan.has_rules for plan in self.plans.values()),
@@ -146,50 +164,42 @@ class Renderer:
             plans=self.plans, rule_summary=self.rule_summary, selectors=self.selectors,
         )
 
-    def glyph_usage(self, record, page_index=None, ordinal=1):
-        result = []
-        elements = (self.template.all_elements() if page_index is None
-                    else self.template.pages[page_index].elements)
-        for element in elements:
-            if element.id not in self.fonts:
-                continue
-            selector = self.selectors[element.id]
-            from composition.data.sequences import sequence_record
-            index = next(i for i, p in enumerate(self.template.pages) if element in p.elements)
-            values = sequence_record(self.template, record, ordinal, index, design=self.design)
-            selected = self.plans[element.id].resolve(values, design=self.design)
-            if not selected.visible:
-                continue
-            counts = selector.repaired_counts(selected.value)
-            for key, count in counts.items():
-                result.append({"object": element.id, "codepoint": key, "occurrences": count,
-                               "primary_font": element.font.family,
-                               "repair_font": selector.select(chr(int(key[2:], 16)))[0].name})
-        return result
-
-    def rule_usage(self, record, page_index=None, ordinal=1):
-        if self.design:
-            return []
-        elements = (self.template.all_elements() if page_index is None
-                    else self.template.pages[page_index].elements)
-        result = []
-        for element in elements:
-            plan = self.plans[element.id]
-            if plan.has_rules:
-                from composition.data.sequences import sequence_record
-                index = next(i for i, p in enumerate(self.template.pages) if element in p.elements)
-                selected = plan.resolve(sequence_record(self.template, record, ordinal, index))
-                result.append({"object": element.id, "visible": selected.visible,
-                               "alternative": selected.alternative})
-        return result
+    def describe_preview(self, selections, repair_details, rule_details):
+        for element, selected in selections:
+            if rule_details is not None and not self.design and self.plans[element.id].has_rules:
+                rule_details.append({"object": element.id, "visible": selected.visible,
+                                     "alternative": selected.alternative})
+            selector = self.selectors.get(element.id)
+            if repair_details is not None and selector is not None and selected.visible:
+                for key, count in selector.repaired_counts(selected.value).items():
+                    repair_details.append({"object": element.id, "codepoint": key, "occurrences": count,
+                                           "primary_font": element.font.family,
+                                           "repair_font": selector.select(chr(int(key[2:], 16)))[0].name})
 
     def finalize(self, document):
         paths = list(self.fonts.values()) + [pair for mapping in self.repair_fonts.values() for pair in mapping.values()]
         if all(permits_subsetting(path) for _font, path in paths):
             document.subset_fonts()
 
+    def _page_pattern(self, is_cancelled):
+        if self._render_pattern is None:
+            from composition.media.planner import build_print_plan
+
+            plan = self.print_plan
+            if plan is None:
+                if not (self.template.media.get("enabled") or self.template.media.get("duplex")):
+                    self._render_pattern = tuple((index, False) for index in range(len(self.template.pages)))
+                    return self._render_pattern
+                plan = build_print_plan(self.template, 1, is_cancelled=is_cancelled)
+            # A template uses the same physical arrangement for every record.
+            pages = (plan.page(1, i + 1) for i in range(plan.settings_for(1).output_pages_per_envelope))
+            self._render_pattern = tuple((page.role, page.source_page is None) for page in pages)
+        return self._render_pattern
+
     def render(self, document: fitz.Document, record: dict[str, str], ordinal: int = 1,
-               *, page_index: int | None = None, is_cancelled=None) -> None:
+               *, page_index: int | None = None, is_cancelled=None, preview_selections=None) -> None:
+        from composition.data.sequences import sequence_record
+
         if page_index is not None and (type(page_index) is not int or not 0 <= page_index < len(self.template.pages)):
             raise CompositionError("Template page number is out of range.")
         if self.preview_page_index is not None:
@@ -200,47 +210,44 @@ class Renderer:
             self.resource_document = document
             self.font_xrefs.clear()
         self.barcode_marks = []
-        indices = range(len(self.template.pages)) if page_index is None else [page_index]
-        media_plan=None
-        from .barcode_profiles import has_profiles
-        if page_index is None and (self.template.media.get("enabled") or self.template.media.get("duplex") or has_profiles(self.template)):
-            from composition.media.planner import build_print_plan
-            if self.media_plan is None:
-                self.media_plan=build_print_plan(self.template,1,is_cancelled=is_cancelled)
-            media_plan=self.media_plan
-            indices=[p.role for p in media_plan.pages()]
-        for position,index in enumerate(indices):
+        pattern = self._page_pattern(is_cancelled) if page_index is None else ((page_index, False),)
+        for index, blank in pattern:
             if is_cancelled and is_cancelled():
                 raise CompositionError("Production cancelled between template pages.")
-            from composition.data.sequences import sequence_record
-            values = sequence_record(self.template, record, ordinal, index, design=self.design)
             spec = self.template.pages[index]
+            if not blank:
+                values = sequence_record(self.template, record, ordinal, index, design=self.design)
             page = document.new_page(width=spec.width_mm * MM_TO_PT, height=spec.height_mm * MM_TO_PT)
-            if media_plan and media_plan.page(1,position+1).source_page is None:
+            if blank:
                 continue
             background = self.backgrounds.get(spec.id)
             if background is not None:
                 page.show_pdf_page(page.rect, background, 0, overlay=False)
-            self.paint_elements(page, spec.elements, values, ordinal, context=f"template page {index+1}")
+            self.paint_elements(page, spec.elements, values, ordinal, context=f"template page {index+1}",
+                                preview_selections=preview_selections)
 
-    def paint_elements(self, page, elements, values, ordinal=1, *, context="overlay page"):
+    def paint_elements(self, page, elements, values, ordinal=1, *, context="overlay page", selections=None,
+                       preview_selections=None):
         """Paint onto a dedicated layer; never rewrite source PDF font resources."""
         if self.resource_document is not page.parent:
             self.resource_document = page.parent
             self.font_xrefs.clear()
         for element in elements:
             try:
-                self._render_element(page, element, values)
                 plan = self.plans[element.id]
-                if plan.profile and plan.profile.preset == "inserter_i25_18" and plan.resolve(values, design=self.design).visible:
+                selected = plan.resolve(values, design=self.design) if selections is None else selections[element.id]
+                if preview_selections is not None:
+                    preview_selections.append((element, selected))
+                if not selected.visible:
+                    continue
+                self._render_element(page, element, selected)
+                if plan.profile and plan.profile.preset == "inserter_i25_18":
                     from .barcode_profiles import profile_values
                     from .inserter_production import mark_for
                     self.barcode_marks.append(mark_for(element, plan.profile, profile_values(values)))
                 elif plan.profile and plan.profile.layout_mode == "fixed" and not self.design:
-                    selected = plan.resolve(values)
-                    if selected.visible:
-                        from .generic_production import mark_for
-                        self.barcode_marks.append(mark_for(element, plan.profile, values, selected.value))
+                    from .generic_production import mark_for
+                    self.barcode_marks.append(mark_for(element, plan.profile, values, selected.value))
             except Exception as exc:
                 fields = sorted(self.plans[element.id].fields)
                 raise CompositionError(
@@ -249,10 +256,7 @@ class Renderer:
                     + f": {exc}"
                 ) from exc
 
-    def _render_element(self, page, element: Element, record) -> None:
-        selected = self.plans[element.id].resolve(record, design=self.design)
-        if not selected.visible:
-            return
+    def _render_element(self, page, element: Element, selected) -> None:
         if element.rotation_deg % 360:
             page.wrap_contents()
             previous = page.get_contents()
@@ -277,12 +281,16 @@ class Renderer:
             return
         self._paint_element(page, element, selected)
 
-    def _paint_element(self, page, element, selected):
-        rect = fitz.Rect(
+    @staticmethod
+    def _object_rect(element):
+        return fitz.Rect(
             element.x_mm * MM_TO_PT, element.y_mm * MM_TO_PT,
             (element.x_mm + element.width_mm) * MM_TO_PT,
             (element.y_mm + element.height_mm) * MM_TO_PT,
         )
+
+    def _paint_element(self, page, element, selected):
+        rect = self._object_rect(element)
         if element.type == "text":
             self._text(page, rect, element, selected.value)
         elif element.type == "image":
@@ -298,31 +306,79 @@ class Renderer:
             value = selected.value
             self._barcode(page, rect, element, value)
 
-    def _text(self, page, rect, element, text):
-        font, font_path = self.fonts[element.id]
+    def _text_layout(self, rect, element, text):
+        if element.min_text_size_pt is not None and not text.strip():
+            return TextLayout([], element.font.size_pt, rect.y0, 0, 0, False)
+        font, _ = self.fonts[element.id]
         selector = self.selectors[element.id]
         used = [font] + [face for _value, face, _path in selector.runs(text)]
-        lines = wrap_text(text, selector, element.font.size_pt, rect.width, allow_narrow=self.design)
-        ascender = max(face.ascender for face in used) if self.auto_repair else font.ascender
-        descender = min(face.descender for face in used) if self.auto_repair else font.descender
-        glyph_height = (ascender - descender) * element.font.size_pt
-        step = element.font.size_pt * element.line_spacing
-        height = glyph_height + max(0, len(lines) - 1) * step
-        too_high = height > rect.height + 0.01
-        too_narrow = self.design and any(selector.text_length(line, fontsize=element.font.size_pt) > rect.width + 0.001 for line in lines)
-        if too_high and not self.design:
-            raise CompositionError(f"Text overflows its box ({height / MM_TO_PT:.2f} mm required).")
-        offset = 0 if element.vertical_align == "top" or (self.design and too_high) else (
-            (rect.height - height) / 2 if element.vertical_align == "center" else rect.height - height
-        )
-        baseline = rect.y0 + offset + ascender * element.font.size_pt
-        above = baseline - max(face.ascender for face in used) * element.font.size_pt < rect.y0 - 0.01
-        below = baseline + max(0, len(lines)-1) * step - min(face.descender for face in used) * element.font.size_pt > rect.y1 + 0.01
-        if above and not self.design:
-            raise CompositionError("Repair font extends above the original baseline box. Choose compatible metrics or adjust the box alignment.")
-        if below and not self.design:
-            raise CompositionError("Repair font extends below the original text box. Adjust the box or choose compatible metrics.")
-        if self.design and (too_high or too_narrow or above or below):
+        top = max(face.ascender for face in used)
+        bottom = min(face.descender for face in used)
+        ascender = top if self.auto_repair else font.ascender
+        descender = bottom if self.auto_repair else font.descender
+
+        def measure(size):
+            lines = wrap_text(text, selector, size, rect.width, allow_narrow=self.design)
+            step = size * element.line_spacing
+            height = (ascender - descender) * size + max(0, len(lines) - 1) * step
+            too_high = height > rect.height + 0.01
+            if too_high and not self.design:
+                raise TextBoxOverflow(f"Text overflows its box ({height / MM_TO_PT:.2f} mm required).")
+            offset = 0 if element.vertical_align == "top" or (self.design and too_high) else (
+                (rect.height - height) / 2 if element.vertical_align == "center" else rect.height - height
+            )
+            baseline = rect.y0 + offset + ascender * size
+            above = baseline - top * size < rect.y0 - 0.01
+            below = baseline + max(0, len(lines) - 1) * step - bottom * size > rect.y1 + 0.01
+            if above and not self.design:
+                raise TextBoxOverflow("Repair font extends above the original baseline box. Choose compatible metrics or adjust the box alignment.")
+            if below and not self.design:
+                raise TextBoxOverflow("Repair font extends below the original text box. Adjust the box or choose compatible metrics.")
+            too_narrow = self.design and any(selector.text_length(line, fontsize=size) > rect.width + 0.001 for line in lines)
+            return TextLayout(lines, size, baseline, step, top, too_high or too_narrow or above or below)
+
+        try:
+            return measure(element.font.size_pt)
+        except TextBoxOverflow:
+            minimum = element.min_text_size_pt
+            if minimum is None or self.design:
+                raise
+        try:
+            best = measure(minimum)
+        except TextBoxOverflow as exc:
+            raise CompositionError(f"Text cannot fit at the minimum {minimum:g} pt. {exc}") from exc
+
+        # Search in tenths of a point, keeping only layouts that passed every
+        # geometric check. The exact minimum is also valid between tenths.
+        low = math.ceil(minimum * 10)
+        high = math.floor(element.font.size_pt * 10)
+        while low <= high:
+            midpoint = (low + high) // 2
+            try:
+                best = measure(midpoint / 10)
+            except TextBoxOverflow:
+                high = midpoint - 1
+            else:
+                low = midpoint + 1
+        return best
+
+    @staticmethod
+    def _fit_detail(element, layout):
+        if layout.size < element.font.size_pt:
+            return {"object": element.id, "size_pt": layout.size, "original_size_pt": element.font.size_pt}
+        return None
+
+    def check_text_fit(self, element, selected):
+        if selected.visible and element.min_text_size_pt is not None:
+            layout = self._text_layout(self._object_rect(element), element, selected.value)
+            return self._fit_detail(element, layout)
+        return None
+
+    def _text(self, page, rect, element, text):
+        layout = self._text_layout(rect, element, text)
+        if self.text_fits is not None and (detail := self._fit_detail(element, layout)):
+            self.text_fits.append(detail)
+        if layout.clipped:
             self.layout_issues.append({"object":element.id,"fields":sorted(self.plans[element.id].fields),
                 "reason":"Design text is clipped to this box. Enlarge it to see the full placeholder; check actual data in Record Preview."})
         # A design-only clip preserves the page/background and all other objects.
@@ -330,10 +386,12 @@ class Renderer:
         if self.design:
             page.wrap_contents()
             previous = page.get_contents()
-        for index, line in enumerate(lines):
-            if self.design and baseline + index * step - max(face.ascender for face in used) * element.font.size_pt >= rect.y1:
+        selector = self.selectors[element.id]
+        for index, line in enumerate(layout.lines):
+            y = layout.baseline + index * layout.step
+            if self.design and y - layout.ascender * layout.size >= rect.y1:
                 break
-            length = selector.text_length(line, fontsize=element.font.size_pt)
+            length = selector.text_length(line, fontsize=layout.size)
             x = rect.x0
             if element.align == "center":
                 x += (rect.width - length) / 2
@@ -342,10 +400,10 @@ class Renderer:
             for value, face, source in selector.runs(line):
                 fontname = self._embed_font(page, source)
                 page.insert_text(
-                    (x, baseline + index * step), value,
-                    fontname=fontname, fontsize=element.font.size_pt, color=rgb(element.colour),
+                    (x, y), value,
+                    fontname=fontname, fontsize=layout.size, color=rgb(element.colour),
                 )
-                x += face.text_length(value, fontsize=element.font.size_pt)
+                x += face.text_length(value, fontsize=layout.size)
         if self.design:
             document = page.parent
             appended = [xref for xref in page.get_contents() if xref not in previous]
@@ -460,13 +518,13 @@ class Renderer:
 def render_preview(template: Template, record: dict[str, str], ordinal: int = 1,
                    repair_details: list | None = None, *, page_index: int | None = None,
                    design=False, rule_details: list | None = None, auto_repair=False,
-                   layout_details: list | None = None) -> bytes:
-    with Renderer(template, page_index=page_index, design=design, auto_repair=auto_repair) as renderer, fitz.open() as document:
-        renderer.render(document, record, ordinal, page_index=page_index)
-        if repair_details is not None:
-            repair_details.extend(renderer.glyph_usage(record, page_index, ordinal))
-        if rule_details is not None:
-            rule_details.extend(renderer.rule_usage(record, page_index, ordinal))
+                   layout_details: list | None = None, text_fits: list | None = None) -> bytes:
+    with Renderer(template, page_index=page_index, design=design, auto_repair=auto_repair,
+                  text_fits=text_fits) as renderer, fitz.open() as document:
+        selections = [] if repair_details is not None or rule_details is not None else None
+        renderer.render(document, record, ordinal, page_index=page_index, preview_selections=selections)
+        if selections is not None:
+            renderer.describe_preview(selections, repair_details, rule_details)
         if layout_details is not None:
             layout_details.extend(renderer.layout_issues)
         renderer.finalize(document)

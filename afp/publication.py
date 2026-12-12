@@ -90,7 +90,7 @@ class OutputGuard:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
 
-    def publish_directory(self, staged, target, *, check_cancelled, check_sources):
+    def publish_directory(self, staged, target, *, check_cancelled, check_sources, publish=None):
         staged, target = no_reparse(staged), no_reparse(target)
         if os.name != "nt" or staged.parent != target.parent or not staged.is_dir():
             raise ValueError("The AFP proof needs a local Windows staging folder beside its destination.")
@@ -98,4 +98,6 @@ class OutputGuard:
             self._validate(target)
             check_cancelled()
             check_sources()
-            os.rename(staged, target)  # On Windows this cannot replace an existing destination.
+            def commit():
+                os.rename(staged, target)  # On Windows this cannot replace an existing destination.
+            (publish or (lambda action: action()))(commit)

@@ -231,7 +231,6 @@ def generate(
         result.input_records = store.count
         result.expected_pages = store.count * len(template.pages)
         from composition.engine.barcode_profiles import has_inserter
-        profile_plan = None
         from composition.media.planner import build_print_plan
         profile_plan = build_print_plan(template, store.count, is_cancelled=is_cancelled)
         result.pages_per_record = profile_plan.settings_for(1).output_pages_per_envelope
@@ -257,10 +256,7 @@ def generate(
         if has_inserter(template) or has_fixed_layout(template):
             marks_stream = (staging/"inserter-marks.jsonl").open("w", encoding="utf-8")
         if template.media.get("enabled"):
-            from composition.media.planner import build_print_plan
-            media_plan=build_print_plan(template,store.count,is_cancelled=is_cancelled)
-            result.pages_per_record=media_plan.settings_for(1).output_pages_per_envelope
-            result.expected_pages=media_plan.output_pages
+            media_plan = profile_plan
             result.media_summary=asdict(media_plan.preflight())
             result.warnings.append("Printer media profile: device validation pending. Inspect selection settings and proof print before production.")
             from composition.media.ticket import export_print_package
@@ -278,6 +274,7 @@ def generate(
         # Deep routed output folders must not become the font scratch root.
         with tempfile.TemporaryDirectory(prefix="font-subsets-") as font_folder, Renderer(
             template, auto_repair=job.auto_repair, fallback_directory=Path(font_folder)/"fallback", is_cancelled=is_cancelled,
+            print_plan=profile_plan,
         ) as renderer:
             if progress:
                 progress(0, 0, "Preparing exact font subsets")

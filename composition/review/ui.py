@@ -167,6 +167,11 @@ class ProductionReviewPane(QWidget):
         self.pages = table(["Output", "Sheet", "Side", "Source / Template", "Media", "Barcode"])
         self.pages.setMaximumHeight(125)
         sheets.addWidget(self.pages)
+        self.text_fits = QLabel()
+        self.text_fits.setTextFormat(Qt.TextFormat.PlainText)
+        self.text_fits.setWordWrap(True)
+        self.text_fits.hide()
+        sheets.addWidget(self.text_fits)
         paper_pager = QHBoxLayout()
         self.paper_previous, self.paper_next = QPushButton("Previous pages"), QPushButton("Next pages")
         self.zoom = QComboBox()
@@ -449,6 +454,7 @@ class ReviewController:
         self.pane.blocker_reason.hide()
         self.pane.overview.setText("Checking complete production inputs…")
         self.pane.payload.setText("Select a checked sheet to inspect barcode values.")
+        self.pane.text_fits.hide()
         self.pane.source.hide()
         self.pane.font_report.hide()
         self.pane.jobs.blockSignals(True)
@@ -503,6 +509,7 @@ class ReviewController:
     def select_job(self, *_):
         self.view_epoch += 1
         self.offset = self.page_offset = self.envelope = 0
+        self.pane.text_fits.hide()
         result = self.selected()
         if not result:
             self.refresh_dashboard()
@@ -514,7 +521,7 @@ class ReviewController:
                   "source": "Source", "output_name": "PDF name", "output_dir": "Output folder",
                   "printer_profile": "Printer profile", "media_source": "Print settings source",
                   "font_substitutions": "Font substitutions", "conditional_objects": "Conditional objects",
-                  "hidden_objects": "Hidden object occurrences"}
+                  "hidden_objects": "Hidden object occurrences", "text_fit_occurrences": "Fitted text boxes"}
         lines = [f"{title}: {summary[key]}" for key, title in titles.items() if key in summary]
         from .presentation import next_step
         lines.append("Next: "+next_step(result["status"],stale=not self.session_valid and not self.consumed))
@@ -634,6 +641,7 @@ class ReviewController:
         result = self.selected()
         if not result or not self.envelope:
             return
+        self.pane.text_fits.hide()
         self.view_epoch += 1
         epoch = self.view_epoch
         self.page_offset = max(0, self.page_offset + delta)
@@ -642,6 +650,7 @@ class ReviewController:
                 return
             view = self.pane.pages
             view.blockSignals(True)
+            view.clearSelection()
             view.setRowCount(len(data["pages"]))
             for index, row in enumerate(data["pages"]):
                 self.fill(view, index, [row["output_page"], row["sheet"], row["side"],
@@ -669,6 +678,12 @@ class ReviewController:
         row = self.pane.pages.item(index, 0).data(Qt.ItemDataRole.UserRole)
         self.pane.source.setEnabled(bool(row.get("source_file") and row.get("original_page")))
         self.pane.source.setVisible(self.pane.source.isEnabled())
+        fits = row.get("text_fits", [])
+        if fits:
+            sizes = " · ".join(f"{fit['original_size_pt']:g} → {fit['size_pt']:g} pt" for fit in fits[:3])
+            remainder = f" · {len(fits) - 3:,} more" if len(fits) > 3 else ""
+            self.pane.text_fits.setText(f"Fitted text on output page {row['output_page']:,} · {sizes}{remainder}")
+        self.pane.text_fits.setVisible(bool(fits))
         lines = [f"Output page {row['output_page']} · Job sheet {row['job_sheet']} · {row['reason']}"]
         for mark in row["barcodes"]:
             lines.append(f"{mark['symbology'].upper()} · {mark['profile']} · {mark['payload']}")

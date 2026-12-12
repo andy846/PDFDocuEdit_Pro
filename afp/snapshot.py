@@ -18,8 +18,8 @@ SESSION_NAME = re.compile(r"afp-session-[a-z0-9_]{8}")
 TOKEN = re.compile(r"[0-9a-f]{32}")
 SNAPSHOT_FILE = re.compile(
     r"(?:owner\.json|resources\.json|source\.afp|form-\d{3}\.afp|"
-    r"[0-9a-f]{32}\.(?:png|csv|xlsx|json|pdf|cancel)|"
-    r"(?:\.afp-report-|\.afp-pdf-|\.[0-9a-f]{32}\.json\.)[a-z0-9_]{8}\.part)"
+    r"[0-9a-f]{32}\.(?:png|csv|xlsx|json|pdf|afp|cancel)|"
+    r"(?:\.afp-report-|\.afp-pdf-|\.afp-edit-|\.afp-documents-|\.[0-9a-f]{32}\.json\.)[a-z0-9_]{8}\.part)"
 )
 LEGACY_PROFILE_FILE = re.compile(r"(?:active\.json|\.active\.json\.[a-z0-9_]{8}\.part)")
 ORPHAN_GRACE_SECONDS = 60
@@ -246,6 +246,33 @@ class Snapshot:
     def check_originals(self):
         if capture_signatures(path for path, _ in self.original_signatures) != self.original_signatures:
             raise ValueError("An AFP source or FormDef changed; reopen before exporting.")
+
+    def engineering_reference(self):
+        if self.form_defs:
+            raise ValueError("Cross-file operations require embedded media definitions.")
+        return {"directory": self.directory.name, "session_id": self.session_id,
+                "token": self.token, "sha256": self.sha256}
+
+    @staticmethod
+    def engineering_peer(root, reference):
+        """Only a named, live sibling snapshot belonging to the same host may be read."""
+        if (not isinstance(reference, dict) or set(reference) != {"directory", "session_id", "token", "sha256"}
+                or not all(isinstance(value, str) for value in reference.values())
+                or not SESSION_NAME.fullmatch(reference["directory"])
+                or not re.fullmatch(r"[a-f0-9]{64}", reference["sha256"])
+                or not all(TOKEN.fullmatch(reference[key]) for key in ("session_id", "token"))):
+            raise ValueError("Invalid AFP snapshot reference.")
+        peer = no_reparse(root.parent / reference["directory"])
+        owner = _owner_metadata(root)
+        if (peer == root or not isinstance(owner, dict) or owner.get("owner") != OWNER
+                or type(owner.get("pid")) is not int or _owner_metadata(peer) != {
+                    "owner": OWNER, "pid": owner["pid"], "session_id": reference["session_id"],
+                    "token": reference["token"]}):
+            raise ValueError("The second AFP snapshot is no longer available.")
+        with local_file(peer / "resources.json").open("rb") as stream:
+            if stream.read(3) != b"[]":
+                raise ValueError("The second AFP uses external resources.")
+        return local_file(peer / "source.afp")
 
     def cleanup(self):
         if not self.directory.exists():

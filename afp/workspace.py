@@ -5,9 +5,10 @@ from math import isfinite
 from pathlib import Path
 
 from PyQt6 import sip
-from PyQt6.QtCore import QLocale, QSignalBlocker, QStandardPaths, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QLocale, QSignalBlocker, QStandardPaths, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -41,7 +42,7 @@ from ui.shortcut_bindings import CommandAction
 from .artifacts import discard_export_artifact, discard_render_artifact, read_artifact
 from .capture_ui import RegionCapture
 from .commands import AFP_COMMANDS, shortcut_values
-from .contracts import SEARCH_OPERATIONS
+from .contracts import ENGINEERING_OPERATIONS, SEARCH_OPERATIONS
 from .direct_print import DirectPrint
 from .media_ui import MediaPanel
 from .models import Pages, Rows
@@ -53,6 +54,7 @@ from .search_ui import SearchPanel
 from .sheet_ui import SheetCanvas
 from .snapshot import capture_signatures, source_path
 from .supervisor import Supervisor
+from .welcome import AfpWelcome
 
 STRUCTURE_ONLY = "Structure only · Preview and media preflight unavailable"
 
@@ -76,6 +78,7 @@ class DocumentPane(QWidget):
         self.setObjectName("afpDocument")
         self.session = session
         self.pending = []
+        self.engineering_dialog = None
         self.page_index0 = 0
         self.fields_cursor = self.findings_cursor = 0
         self.fields_next = self.findings_next = None
@@ -1065,6 +1068,8 @@ class AfpWorkspace(QWidget):
             "check": self.check,
             "cancel": self.cancel,
             "profiles": self.profiles,
+            "resource_manager": lambda: self._open_engineering(0),
+            "organizer": lambda: self._open_engineering(1),
             "csv": lambda: self.export_report("csv"),
             "xlsx": lambda: self.export_report("xlsx"),
             "batch_report": self.batch_report,
@@ -1089,7 +1094,7 @@ class AfpWorkspace(QWidget):
         self.preview_menu = QMenu(self)
         for group in (("previous", "next", "first", "last", "goto"),
                       ("zoom_in", "zoom_out", "fit_width", "fit", "actual_size"),
-                      ("find", "page_media", "preview_findings"), ("capture", "print")):
+                      ("find", "page_media", "preview_findings"), ("resource_manager", "organizer"), ("capture", "print")):
             if self.preview_menu.actions():
                 self.preview_menu.addSeparator()
             for key in group:
@@ -1099,21 +1104,31 @@ class AfpWorkspace(QWidget):
         self.toolbar.setObjectName("taskBar")
         self.toolbar.setAccessibleName("AFP Studio tools")
         self.toolbar.setFixedHeight(D.COMMAND_H)
+        self._title_integrated = False
+        self._inline_search = True
+        self._search_requested = False
+        self._search_return_focus = None
         toolbar_layout = QHBoxLayout(self.toolbar)
         toolbar_layout.setContentsMargins(S.SM, 0, S.SM, 0)
         toolbar_layout.setSpacing(S.XS)
         self.open_button = self._tool_button("open", "folder-open")
         toolbar_layout.addWidget(self.open_button)
-        toolbar_layout.addWidget(self._tool_button("print", "printer"))
-        toolbar_layout.addWidget(self._tool_button("pages", "panel-left"))
-        toolbar_layout.addSpacing(S.SM)
-        toolbar_layout.addWidget(self._tool_button("find", "search"))
+        self._print_button = self._tool_button("print", "printer")
+        self._pages_button = self._tool_button("pages", "panel-left")
+        self.find_button = self._tool_button("find", "search")
+        toolbar_layout.addWidget(self._print_button)
+        toolbar_layout.addWidget(self._pages_button)
+        toolbar_layout.addWidget(self.find_button)
+        self._search_controls = QWidget()
+        search_layout = QHBoxLayout(self._search_controls)
+        search_layout.setContentsMargins(0, 0, 0, 0)
+        search_layout.setSpacing(S.XS)
         self.search_source = QComboBox()
         self.search_source.setAccessibleName("AFP search source")
         self.search_source.addItem("Page text", "text")
         self.search_source.addItem("AFP index", "index")
         self.search_source.currentIndexChanged.connect(self._change_search_source)
-        toolbar_layout.addWidget(self.search_source)
+        search_layout.addWidget(self.search_source)
         self.search = QLineEdit()
         self.search.setObjectName("afpSearch")
         self.search.setPlaceholderText("Find preview text…")
@@ -1123,7 +1138,8 @@ class AfpWorkspace(QWidget):
         self.search.setMaxLength(256)
         self.search.textChanged.connect(self._remember_search_query)
         self.search.returnPressed.connect(self.search_text)
-        toolbar_layout.addWidget(self.search, 1)
+        search_layout.addWidget(self.search, 1)
+        toolbar_layout.addWidget(self._search_controls)
         self.batch_button = QToolButton()
         self.batch_button.setAccessibleName("AFP batch tools")
         self.batch_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -1136,12 +1152,15 @@ class AfpWorkspace(QWidget):
         toolbar_layout.addWidget(self.batch_button)
         self.activityChanged.connect(self._sync_batch_actions)
         toolbar_layout.addStretch(2)
-        toolbar_layout.addWidget(self._tool_button("results", "panels-top-bottom"))
-        toolbar_layout.addWidget(self._tool_button("inspector", "panel-right"))
+        self._results_button = self._tool_button("results", "panels-top-bottom")
+        self._inspector_button = self._tool_button("inspector", "panel-right")
+        toolbar_layout.addWidget(self._results_button)
+        toolbar_layout.addWidget(self._inspector_button)
         self.tools_button = MotionIconButton("more", "AFP tools and export", D.ICON_MD)
         self.tools_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.tools_menu = QMenu(self.tools_button)
-        for group in (("print",), ("check", "cancel", "profiles"), ("csv", "xlsx"), ("pages", "inspector", "results"),
+        for group in (("print",), ("check", "cancel", "profiles"), ("resource_manager", "organizer"),
+                      ("csv", "xlsx"), ("pages", "inspector", "results"),
                       ("close", "tab_next", "tab_previous")):
             if self.tools_menu.actions():
                 self.tools_menu.addSeparator()
@@ -1152,10 +1171,18 @@ class AfpWorkspace(QWidget):
         self.tools_button.setMenu(self.tools_menu)
         toolbar_layout.addWidget(self.tools_button)
         layout.addWidget(self.toolbar)
+        self._search_row = QFrame()
+        self._search_row.setObjectName("taskBar")
+        self._search_row.setFixedHeight(D.COMMAND_H)
+        row_layout = QHBoxLayout(self._search_row)
+        row_layout.setContentsMargins(S.SM, 0, S.SM, 0)
+        row_layout.addStretch()
+        self._search_row.hide()
+        layout.addWidget(self._search_row)
+        for control in (self.search, self.search_source):
+            control.installEventFilter(self)
 
-        self.empty = QLabel("Open an AFP document or drop AFP files here.")
-        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty.setWordWrap(True)
+        self.empty = AfpWelcome(self.actions, self)
         layout.addWidget(self.empty, 1)
         self.tabs = QTabWidget()
         self.tabs.setObjectName("documentTabs")
@@ -1185,9 +1212,73 @@ class AfpWorkspace(QWidget):
     def current(self):
         return self.tabs.currentWidget()
 
+    def attach_title_toolbar(self, command_bar):
+        self._title_integrated = True
+        self.toolbar.setObjectName("afpTitleTools")
+        self.toolbar.setFixedHeight(D.COMMAND_H - 2 * S.XS)
+        self.search.setMinimumWidth(150)
+        toolbar_layout = self.toolbar.layout()
+        toolbar_layout.setContentsMargins(0, 0, 0, 0)
+        self.toolbar.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self.tools_button.hide()
+        first = self.tools_menu.actions()[0]
+        for action in (self.actions["open"], self.actions["find"], self.batch_menu.menuAction()):
+            self.tools_menu.insertAction(first, action)
+        self.tools_menu.insertSeparator(first)
+        command_bar.set_afp_toolbar(self.toolbar, self.tools_menu, self.fit_title_toolbar)
+
+    def fit_title_toolbar(self, width):
+        controls = (self.open_button, self.find_button, self.batch_button, self._search_controls,
+                    self._print_button, self._pages_button, self._results_button, self._inspector_button)
+        remaining = width + S.XS
+        for control in controls:
+            control.ensurePolished()
+            preferred = max(control.minimumWidth(), control.minimumSizeHint().width(), control.sizeHint().width())
+            needed = min(control.maximumWidth(), preferred) + S.XS
+            fits = needed <= remaining
+            if fits:
+                remaining -= needed
+            if control is self._search_controls:
+                self._set_inline_search(fits)
+            else:
+                control.setVisible(fits)
+
+    def _set_inline_search(self, inline):
+        if inline == self._inline_search:
+            return
+        focused = QApplication.focusWidget()
+        keep_focus = focused is not None and self._search_controls.isAncestorOf(focused)
+        self._inline_search = inline
+        if inline:
+            self._search_requested = False
+            layout = self.toolbar.layout()
+            layout.insertWidget(layout.indexOf(self.batch_button), self._search_controls)
+        else:
+            self._search_requested |= keep_focus
+            self._search_row.layout().insertWidget(0, self._search_controls)
+        self._sync_search_row()
+        if keep_focus:
+            focused.setFocus()
+
+    def _sync_search_row(self):
+        expanded = self._search_requested and self._active and not self._inline_search
+        self._search_row.setVisible(expanded)
+        self._search_controls.setVisible(self._inline_search or expanded)
+
+    def eventFilter(self, watched, event):
+        if (watched in (self.search, self.search_source) and self._search_row.isVisible()
+                and event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
+                and event.key() == Qt.Key.Key_Escape and not self.search_source.view().isVisible()):
+            event.accept()
+            if event.type() == QEvent.Type.KeyPress:
+                self._dismiss_search(restore_focus=True)
+            return True
+        return super().eventFilter(watched, event)
+
     def _tool_button(self, key, icon_name):
         action = self.actions[key]
         button = MotionIconButton(icon_name, action.text(), D.ICON_MD)
+        button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         def sync_action():
             shortcut = action.shortcut().toString()
@@ -1214,6 +1305,7 @@ class AfpWorkspace(QWidget):
         for button in self._icon_buttons():
             button.refresh_icon()
         self.bottom_bar.refresh_icons()
+        self.empty.refresh_icons()
 
     def set_animations_enabled(self, enabled):
         self._animations_enabled = enabled
@@ -1236,7 +1328,9 @@ class AfpWorkspace(QWidget):
         return [path for path in paths if path.casefold().endswith(".afp")]
 
     def dragEnterEvent(self, event):
-        if self._dropped_afp_paths(event):
+        paths = self._dropped_afp_paths(event)
+        self.empty.set_drag_active(bool(paths) and self.empty.isVisible())
+        if paths:
             event.setDropAction(Qt.DropAction.CopyAction)
             event.accept()
         else:
@@ -1244,7 +1338,12 @@ class AfpWorkspace(QWidget):
 
     dragMoveEvent = dragEnterEvent
 
+    def dragLeaveEvent(self, event):
+        self.empty.set_drag_active(False)
+        super().dragLeaveEvent(event)
+
     def dropEvent(self, event):
+        self.empty.set_drag_active(False)
         paths = self._dropped_afp_paths(event)
         if not paths:
             event.ignore()
@@ -1316,7 +1415,6 @@ class AfpWorkspace(QWidget):
         pane.preview.zoomChanged.connect(lambda percent: self.bottom_bar.set_zoom_percent(percent) if self.current is pane else None)
         for view in (pane.preview, pane.sheet.companion):
             view.menuRequested.connect(lambda point, view=view: self._show_preview_menu(pane, point, view))
-        self.empty.hide()
         self.sync_actions()
         return pane
 
@@ -1359,6 +1457,9 @@ class AfpWorkspace(QWidget):
         if self.direct_print is not None and self.direct_print.pane is pane:
             self.direct_print.session_changed()
         if pane.session.state == "failed":
+            self._cancel_peer_operations(pane)
+            if pane.engineering_dialog is not None:
+                pane.engineering_dialog.interrupt(pane.session.error)
             pane.report_target = None
             self._finish_profile(pane, pane.session.error)
         if pane.session.state == "closed":
@@ -1372,14 +1473,24 @@ class AfpWorkspace(QWidget):
                     button.deleteLater()
                 self.tabs.removeTab(index)
                 pane.deleteLater()
-        self.empty.setVisible(self.tabs.count() == 0)
         self.sync_actions()
         self.activityChanged.emit()
+
+    def _cancel_peer_operations(self, pane):
+        if pane.session.snapshot is None:
+            return
+        for index in range(self.tabs.count()):
+            dialog = self.tabs.widget(index).engineering_dialog
+            if dialog is not None and dialog.peer_snapshot() is pane.session.snapshot:
+                dialog.reject()
 
     def close_tab(self, index):
         pane = self.tabs.widget(index)
         if pane:
             pane.close_requested = True
+            self._cancel_peer_operations(pane)
+            if pane.engineering_dialog is not None:
+                pane.engineering_dialog.reject()
             pane.pending.clear()
             pane.stop_preview_requests()
             tasks = [task for task in self.exports if task.pane is pane]
@@ -1418,6 +1529,8 @@ class AfpWorkspace(QWidget):
             self.current._interrupt_review("AFP task cancelled.")
             self.current.search_panel.interrupt("AFP search cancelled.")
             self.current._interrupt_page_queries("AFP page lookup cancelled.")
+            if self.current.engineering_dialog is not None:
+                self.current.engineering_dialog.interrupt("AFP engineering operation cancelled.")
             if not self.current.session.applying_profile():
                 self._cancel_profile(self.current)
             self.current.session.cancel()
@@ -1457,6 +1570,8 @@ class AfpWorkspace(QWidget):
                 pane._interrupt_review("Sign in again before starting AFP work.")
                 pane.search_panel.interrupt("Sign in again before starting AFP work.")
                 pane._interrupt_page_queries("Sign in again before starting AFP work.")
+                if pane.engineering_dialog is not None:
+                    pane.engineering_dialog.reject()
                 self._cancel_profile(pane)
             for task in self.exports:
                 task.cancel()
@@ -1530,6 +1645,40 @@ class AfpWorkspace(QWidget):
         task = self.direct_print
         if task is not None and task.pane is pane and task.phase == "render" and not task.cancel_requested.is_set():
             pane.print_status.setText(f"{message} · {fraction:.0%}")
+        dialog = pane.engineering_dialog
+        if dialog is not None and dialog.waiting and pane.session._request:
+            request = pane.session._request
+            if request["operation"] == dialog.waiting and request["payload"].get("sequence") == dialog.sequence:
+                dialog.status.setText(f"{message} · {fraction:.0%}")
+
+    def _open_engineering(self, tab):
+        pane = self.current
+        if pane is None or not self.actions["organizer"].isEnabled():
+            return
+        if pane.engineering_dialog is None:
+            from .engineering_ui import EngineeringDialog
+
+            pane.engineering_dialog = EngineeringDialog(pane, table, self._deliver_engineering, pane)
+        pane.engineering_dialog.open_tab(tab)
+
+    def _deliver_engineering(self, pane, data, target, dialog):
+        from .engineering_output import EngineeringExport
+
+        task = EngineeringExport(pane, data, target, self.supervisor.outputs, dialog.approved, self,
+                                 peer=dialog.peer_snapshot())
+        self.exports.append(task)
+        task.signals.done.connect(dialog.delivery_finished)
+        task.signals.done.connect(self._engineering_finished)
+        self.supervisor.pool.start(task)
+        self.activityChanged.emit()
+        return task
+
+    def _engineering_finished(self, task, error):
+        self.exports.remove(task)
+        task.signals.deleteLater()
+        self._close_finished_pane(task.pane)
+        self.sync_actions()
+        self.activityChanged.emit()
 
     def _cancel_print(self):
         if self.direct_print is not None and not self.direct_print.cancel_requested.is_set():
@@ -1624,7 +1773,16 @@ class AfpWorkspace(QWidget):
         self.activityChanged.emit()
 
     def _result(self, pane, operation, data):
-        if operation == "open":
+        if operation in ENGINEERING_OPERATIONS or data.get("operation") in ENGINEERING_OPERATIONS:
+            dialog = pane.engineering_dialog
+            if not pane.close_requested and self._active and self._access_allowed and dialog is not None:
+                if dialog.receive(operation, data):
+                    return
+            if operation == "engineering_export":
+                from .engineering_output import discard_engineering
+
+                discard_engineering(pane.session.snapshot, data)
+        elif operation == "open":
             size = pane.session.snapshot.size
             pane.file_size.setText(f"AFP file · {QLocale().formattedDataSize(size)}")
             pane.file_size.setToolTip(f"AFP file size: {size:,} bytes")
@@ -1689,11 +1847,37 @@ class AfpWorkspace(QWidget):
             panel.start(query)
 
     def focus_search(self):
+        if not self.actions["find"].isEnabled():
+            return
+        if self._title_integrated:
+            focus = QApplication.focusWidget()
+            if (focus is not None and not self._search_controls.isAncestorOf(focus)
+                    and (self.isAncestorOf(focus) or self.toolbar.isAncestorOf(focus))):
+                self._search_return_focus = focus
+            self._search_requested = not self._inline_search
+            self._sync_search_row()
         self.search.setFocus()
         self.search.selectAll()
 
+    def _dismiss_search(self, *, restore_focus=False):
+        prior = self._search_return_focus
+        self._search_requested = False
+        self._search_return_focus = None
+        self._sync_search_row()
+        if restore_focus:
+            if prior is not None and not sip.isdeleted(prior) and prior.isVisible() and prior.isEnabled():
+                prior.setFocus()
+            elif self.current is not None:
+                self.current.preview.setFocus()
+
     def set_active(self, active, *, reserved_shortcuts=(), shortcut_overrides=None):
+        was_active = self._active
         self._active = bool(active)
+        if was_active and not self._active:
+            for index in range(self.tabs.count()):
+                dialog = self.tabs.widget(index).engineering_dialog
+                if dialog is not None and (dialog.isVisible() or dialog.waiting or dialog.task):
+                    dialog.reject()
         bindings = shortcut_values(shortcut_overrides or {}, reserved_shortcuts) if self._active else {}
         for key, _, default in AFP_COMMANDS:
             action = self.actions[key]
@@ -1716,6 +1900,9 @@ class AfpWorkspace(QWidget):
         zoomable = navigable and pane.preview.has_image
         self.tabs.setVisible(pane is not None)
         self.empty.setVisible(pane is None)
+        self.bottom_bar.setVisible(pane is not None)
+        if not running or pane is not None:
+            self.empty.set_drag_active(False)
         self.bottom_bar.set_document_info(self.tabs.tabText(self.tabs.currentIndex()), count)
         self.bottom_bar.set_current_page(page)
         self.bottom_bar.set_document_available(running and navigable)
@@ -1725,6 +1912,8 @@ class AfpWorkspace(QWidget):
         self._sync_panels()
         enabled = {
             "open": True,
+            "resource_manager": ready and not diagnostic and bool(handle.get("native_engineering")),
+            "organizer": ready and not diagnostic and bool(handle.get("native_engineering")),
             "print": self._can_print(pane),
             "batch_report": True,
             "batch_pdf": True,
@@ -1759,6 +1948,8 @@ class AfpWorkspace(QWidget):
         self._sync_batch_actions()
         self.search.setEnabled(self.actions["find"].isEnabled())
         self.search_source.setEnabled(self.search.isEnabled())
+        if (self._search_requested or self._search_return_focus is not None) and not self.search.isEnabled():
+            self._dismiss_search()
 
     def commands(self):
         commands = []
@@ -1779,7 +1970,9 @@ class AfpWorkspace(QWidget):
             active += int(busy)
             self.actions[key].setVisible(busy)
             self.actions[key].setEnabled(running and busy)
-        self.batch_button.setText(f"Batch ({active})" if active else "Batch")
+        title = f"Batch ({active})" if active else "Batch"
+        self.batch_button.setText(title)
+        self.batch_menu.setTitle(title)
         self.batch_button.setToolTip(f"{active} AFP batch jobs running" if active else "AFP batch tools")
         self.batch_button.setEnabled(running)
 
@@ -1804,6 +1997,7 @@ class AfpWorkspace(QWidget):
 
     def shutdown(self):
         self.shutting_down = self.supervisor.closing = True
+        self.sync_actions()
         self._cancel_batches()
         for index in reversed(range(self.tabs.count())):
             self.close_tab(index)

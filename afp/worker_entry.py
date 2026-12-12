@@ -8,10 +8,12 @@ import sys
 import time
 from copy import copy
 from dataclasses import replace
+from importlib.util import find_spec
 from pathlib import Path
 
 from .artifacts import MAX_PDF_BYTES, artifact, discard_export_artifact, discard_pdf_artifact, pdf_artifact
 from .contracts import (
+    ENGINEERING_OPERATIONS,
     MAX_FRAME,
     PDF_OPERATIONS,
     RENDER_OPERATIONS,
@@ -151,13 +153,18 @@ def dispatch(service, handle, root, request, context, state):
         original = source_path(payload["original_path"]) if payload.get("original_path") is not None else None
         handle = service.open_source(SourceSnapshot(local_file(root / "source.afp"), request["source_sha256"], original), options, context)
         state["profile"] = profile
-        return handle, handle.as_dict()
+        native_engineering = find_spec("afpstudio.engineering.organizer") is not None
+        return handle, {**handle.as_dict(), "native_engineering": native_engineering}
     if handle is None:
         raise ValueError("Open the AFP source before submitting another operation.")
     if operation == "fields":
         result = service.inspect_fields(handle, cursor=payload.get("cursor", 0), limit=payload.get("limit", 100),
                                         page_index0=payload.get("page_index0"))
         result["page_index0"] = payload.get("page_index0")
+    elif operation in ENGINEERING_OPERATIONS:
+        from .engineering_worker import engineering_operation
+
+        result = engineering_operation(service, handle, root, operation, payload, context, state)
     elif operation in RENDER_OPERATIONS:
         from .renderer_quality import PREVIEW_DPI
 
@@ -184,6 +191,8 @@ def dispatch(service, handle, root, request, context, state):
     elif operation == "recheck":
         context.progress(0, "Rechecking AFP media and resources")
         state.pop("media", None)
+        state.pop("organizer", None)
+        state.pop("resources", None)
         result = service.set_profile(handle, state["profile"], context)
     elif operation == "media":
         from .media import MediaIndex
@@ -311,6 +320,8 @@ def dispatch(service, handle, root, request, context, state):
                 raise
         else:
             state.pop("media", None)
+            state.pop("organizer", None)
+            state.pop("resources", None)
             result = service.set_profile(handle, profile, context)
             state["profile"] = profile
     elif operation == "report":
@@ -359,7 +370,7 @@ def run(root, session_id, source_sha256, input_stream, output_stream):
                 with contextlib.redirect_stdout(sys.stderr):
                     handle, result = dispatch(service, handle, root, request, context, state)
                 if request["operation"] in {"recheck", "media", "media_definitions", "batch_summary"} | (
-                    SEARCH_OPERATIONS | PDF_OPERATIONS
+                    SEARCH_OPERATIONS | PDF_OPERATIONS | ENGINEERING_OPERATIONS
                 ):
                     context.check_cancelled()
                 context.send("result", result)
@@ -371,6 +382,12 @@ def run(root, session_id, source_sha256, input_stream, output_stream):
                                        "message": str(error)})
             except Exception as error:
                 # Error details can contain document text or paths; expose a safe category.
+                if request["operation"] in ENGINEERING_OPERATIONS:
+                    from afpstudio.engineering.organizer import OrganizerError
+
+                    if isinstance(error, OrganizerError):
+                        context.send("error", {"code": "engineering_blocked", "message": str(error)})
+                        continue
                 messages = {
                     "unknown_geometry": "Page dimensions are unavailable. Check the page descriptor and external FormDefs.",
                     "page_too_large": "The page exceeds the supported preview dimensions.",
@@ -412,6 +429,9 @@ def run(root, session_id, source_sha256, input_stream, output_stream):
                     ": AFP operation failed; check input format, source structure and resources.")
                 context.send("error", {"code": code, "message": message})
             finally:
+                if request["operation"] == "engineering_export" and not print_delivered:
+                    for extension in ("afp", "xlsx", "json"):
+                        (root / (request["request_id"] + "." + extension)).unlink(missing_ok=True)
                 if request["operation"] == "print_pdf_render" and not print_delivered:
                     discard_pdf_artifact(root, {"path": request["request_id"] + ".pdf",
                                                 "source_sha256": request["source_sha256"]}, request["source_sha256"])

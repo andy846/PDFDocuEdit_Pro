@@ -80,7 +80,7 @@ class WorkspaceModeController(QObject):
                 self.workspace_menu.addAction(action)
         self.modes.modeChanged.connect(self.sync_mode)
         window.command_bar.modeRequested.connect(self.request_mode)
-        window.task_bar.activityChanged.connect(lambda busy: window.command_bar.mode_switcher.set_busy("pdf",
+        window.task_bar.activityChanged.connect(lambda busy: window.command_bar.set_workspace_busy("pdf",
             busy or bool(getattr(getattr(window, "_merge_workspace", None), "busy_state", False))))
         self.set_animations_enabled(bool(window.settings.get("animations_enabled", True)))
         self.sync_mode("pdf")
@@ -107,9 +107,14 @@ class WorkspaceModeController(QObject):
                                          print_preferences=self.window.settings)
             self.afp_host.shortcutSettingsRequested.connect(self.window.show_preferences)
             self.afp_host.set_animations_enabled(self.modes.animations_enabled)
-            self.afp_host.activityChanged.connect(lambda: self.window.command_bar.mode_switcher.set_busy("afp", self.afp_host.is_busy()))
+            if self.window._integrated_chrome:
+                self.afp_host.attach_title_toolbar(self.window.command_bar)
+            self.afp_host.activityChanged.connect(self.afp_activity_changed)
             self.modes.add_mode(WorkspaceMode.AFP, self.afp_host)
         return self.afp_host
+
+    def afp_activity_changed(self):
+        self.window.command_bar.set_workspace_busy("afp", self.afp_host.is_busy())
 
     def ensure_host(self, *, create_default=True):
         if self.host is None:
@@ -142,7 +147,7 @@ class WorkspaceModeController(QObject):
 
     def activity_changed(self):
         busy = self.host and any(self.host.is_busy(p) for p in self.host.projects)
-        self.window.command_bar.mode_switcher.set_busy("designer", bool(busy))
+        self.window.command_bar.set_workspace_busy("designer", bool(busy))
 
     def project_changed(self):
         if not self.exit_approved and self.modes.mode == WorkspaceMode.DESIGNER:

@@ -51,7 +51,7 @@ from .inspector import InspectorScrollArea
 from .pages import PageOperations
 from .process import Worker
 from .production_settings import ProductionSettings
-from .properties import Properties
+from .properties import Properties, text_fit_summary
 from .rule_controls import RuleOperations
 from .sequence_controls import SequenceOperations
 from .usability import DesignerUsability
@@ -601,6 +601,9 @@ class CompositionWindow(ProductionSettings, SequenceOperations, BulkTypography, 
                 hidden = sum(not row["visible"] for row in states)
                 alternate = sum(row["alternative"] for row in states)
                 self.preview_state.setText(self.preview_state.text() + f" · {hidden} hidden / {alternate} alternative")
+            fitted = text_fit_summary(result.get("text_fits", [])) if self.tabs.currentIndex() == 2 else ""
+            if fitted:
+                self.preview_state.setText(f"{self.preview_state.text()} · {fitted}")
             repairs = result.get("glyph_repairs", [])
             count = sum(item["occurrences"] for item in repairs)
             self.message.setText(f"Preview uses {count} glyph font substitution(s); primary fonts retained." if count else "")

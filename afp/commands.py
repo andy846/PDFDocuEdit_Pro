@@ -24,6 +24,8 @@ AFP_COMMANDS = (
     ("check", "Check again", "F5"),
     ("cancel", "Cancel document task", ""),
     ("profiles", "AFP media profiles…", ""),
+    ("resource_manager", "Resource Manager…", ""),
+    ("organizer", "AFP Organizer…", ""),
     ("csv", "Export CSV…", ""),
     ("xlsx", "Export Excel…", ""),
     ("batch_report", "Batch AFP Report…", ""),

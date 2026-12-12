@@ -131,7 +131,7 @@ class MergeController:
             bar.set_shortcut_hints(self.window._commands)
 
     def sync_activity(self):
-        self.window.command_bar.mode_switcher.set_busy("pdf", bool(self.window._tasks or any(p.busy_state for p in self.tool_pages())))
+        self.window.command_bar.set_workspace_busy("pdf", bool(self.window._tasks or any(p.busy_state for p in self.tool_pages())))
         self.sync_controls()
 
     def commands(self, page):
