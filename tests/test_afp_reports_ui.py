@@ -34,7 +34,7 @@ def test_export_dialog_and_atomic_background_publication(window, tmp_path, monke
     wait_for(lambda: target.exists() and not host.exports)
     assert target.stat().st_size > 0
     assert source.read_bytes() == synthetic()
-    assert "saved" in pane.status.text().lower()
+    assert "saved" in host.bottom_bar._status.toolTip().lower()
     assert not list(tmp_path.glob(".afp-publish-*"))
     assert not list(pane.session.snapshot.directory.glob("*." + fmt))
 

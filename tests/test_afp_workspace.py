@@ -554,10 +554,74 @@ def test_afp_shows_source_size_and_page_dimensions(window, tmp_path, monkeypatch
     host.supervisor.directory = tmp_path / "sessions"
     monkeypatch.setattr(host, "confirm_exit", lambda: True)
     pane = host.open_path(source)
-    wait_for(lambda: pane.session.state == "failed" or "Profile Tray" in pane.page_context.text())
+    wait_for(lambda: pane.session.state == "failed" or "Profile Tray" in pane.page_context.toolTip())
     assert pane.session.state != "failed", pane.session.error
-    assert "210.0 × 297.0 mm" in pane.page_size.text()
+    assert host.bottom_bar._size.text() == "210.0 × 297.0 mm"
+    assert f"{source.stat().st_size:,} bytes" in host.bottom_bar._file.toolTip()
     assert f"{source.stat().st_size:,} bytes" in host.tabs.tabToolTip(host.tabs.indexOf(pane))
+
+
+def test_afp_single_status_row_tracks_only_the_active_document(window, tmp_path, monkeypatch):
+    controller = window._mode_controller
+    controller.request_mode("afp")
+    host = controller.afp_host
+    host.supervisor.directory = tmp_path / "sessions"
+    monkeypatch.setattr(host, "confirm_exit", lambda: True)
+    window.resize(1280, 800)
+    bar = host.bottom_bar
+    panes = []
+    for name in ("long-" * 20 + ".afp", "second.afp"):
+        path = tmp_path / name
+        path.write_bytes(synthetic() * 2)
+        pane = host.open_path(path)
+        wait_for(lambda pane=pane: pane.session.state == "ready" and pane.preview.has_image and not pane.pending)
+        panes.append(pane)
+    first, second = panes
+    assert bar.height() == window.bottom_bar.height()
+    assert bar._status.isVisible() and bar._size.isVisible()
+    assert bar._layout.isVisible() and not bar._rotate.isVisible()
+    assert bar._layout.currentText() == "Logical Pages"
+    assert not second.task_bar.isVisible()
+    assert second.fidelity.geometry().center().y() == second.page_context.geometry().center().y()
+    assert second.page_context_media.isVisible()
+    assert "DPI" in second.fidelity.text()
+    assert "production" in second.fidelity.toolTip()
+    assert "Ready" in bar._status.text()
+    first.set_status("First tab only")
+    first._show_page_context({"page": 1, "group": {}, "media": {}, "page_size_mm": [None, 0]})
+    assert "First tab" not in bar._status.toolTip()
+    assert bar._size.text() == "210.0 × 297.0 mm"
+    host.tabs.setCurrentWidget(first)
+    QApplication.processEvents()
+    assert bar._status.toolTip() == "First tab only"
+    assert bar._size.text() == "Unknown"
+    assert "long-" in bar._file.toolTip()
+    first._set_preview_status(144, ([{"impact": "omission"}], "Incomplete", False))
+    assert "Incomplete" in first.fidelity.text() and first.preview_findings_button.isVisible()
+    window.resize(960, 640)
+    QApplication.processEvents()
+    assert bar._status.isVisible() and bar._layout.isVisible()
+    assert "Unknown" in bar._file.toolTip()
+    assert first.fidelity.isVisible() and first.page_context_media.isVisible()
+    assert first.preview_findings_button.geometry().right() < first.preview_findings_button.parentWidget().width()
+    host.tabs.setCurrentWidget(second)
+    assert bar._layout.currentText() == "Logical Pages"
+    assert "First tab" not in bar._status.toolTip()
+    bar._page.setText("2")
+    monkeypatch.setattr(host.supervisor, "_pump", lambda: None)
+    first.session.request("search", {"sequence": first.search_panel.sequence})
+    assert bar.page_box_text() == "2"
+    assert not second.task_bar.isVisible()
+    first.session.search_progress.emit(first.search_panel.sequence, 0.45, "Looking up page text")
+    first.session.search_progress.emit(first.search_panel.sequence - 1, 0.9, "Old results")
+    host.tabs.setCurrentWidget(first)
+    wait_for(lambda: first.task_bar.isVisible())
+    assert first.task_bar._progress.value() == 45
+    assert "Searching" in bar._status.text() and "45%" in bar._status.text()
+    first.task_bar._cancel.click()
+    assert first.task_bar.isHidden() and first.session.state == "ready"
+    assert "Cancelled" in bar._status.text()
+    assert not second.task_bar.active
 
 
 @pytest.mark.parametrize("operation", ["selected-page", "after-preview", "cancel-queued", "banner", "cancel-dialog"])
@@ -635,14 +699,15 @@ def test_direct_print_spools_selected_afp_page_or_cancels(window, tmp_path, monk
     assert window.settings.get_print_offsets() == previous_offsets
     if operation == "cancel-queued":
         assert pane.session.state == "queued"
-        pane.cancel_print_button.click()
+        assert pane.task_bar.isVisible() and "Printing" in host.bottom_bar._status.text()
+        pane.task_bar._cancel.click()
         assert host.direct_print is None
         assert pane.session.state == "ready"
-        assert "cancelled" in pane.print_status.text()
+        assert "cancelled" in host.bottom_bar._status.toolTip()
         assert not output.exists()
         assert not list(pane.session.snapshot.directory.glob("*.pdf"))
         return
-    wait_for(lambda: output.exists() and "sent to printer" in pane.print_status.text().casefold())
+    wait_for(lambda: output.exists() and "sent to printer" in pane.status.casefold())
     with pymupdf.open(output) as document:
         assert document.page_count == (2 if operation == "banner" else 1)
         assert document[0].rect.width * 25.4 / 72 == pytest.approx(210, abs=.3)
@@ -901,9 +966,9 @@ Path(sys.argv[1]).write_bytes(b"".join(fields))
     })()
     monkeypatch.setattr(QApplication, "clipboard", lambda: clipboard)
     try:
-        wait_for(lambda: pane.preview.has_image and "0x03" in pane.page_context.text())
+        wait_for(lambda: pane.preview.has_image and "0x03" in pane.page_context.toolTip())
         pane.navigation.mode.setCurrentIndex(1)
-        pane.sheet.mode.setCurrentIndex(1)
+        host.bottom_bar._layout.setCurrentIndex(1)
         wait_for(lambda: pane.sheet.companion.has_image)
         assert pane.sheet.companion_page == 2
         assert "Back · Source page 2" in pane.sheet.companion_label.text()
@@ -1166,7 +1231,7 @@ def test_real_afp_preview_stays_separate_from_pdf(window, tmp_path, outside_text
     wait_for(lambda: pane.media_model.rowCount() == 1)
     assert len(window._sessions) == before
     assert pane.session.handle["page_count"] == 1
-    assert "production" in pane.fidelity.text().lower()
+    assert "production" in pane.fidelity.toolTip().lower()
     controller.request_mode("pdf")
     controller.request_mode("afp")
     assert host.tabs.currentWidget() is pane
@@ -1189,7 +1254,7 @@ def test_truly_implicit_layout_explains_unavailable_media_and_preview(window, tm
     assert not pane.preview.has_image
     assert pane.media_model.rowCount() == 0
     assert "not checked" in pane.media_status.text().lower()
-    assert "structure only" in pane.status.text().lower()
+    assert "structure only" in pane.status.lower()
     for key in ("previous", "next", "fit", "check", "profiles", "csv", "xlsx"):
         assert not host.actions[key].isEnabled()
     assert not host.search.isEnabled()

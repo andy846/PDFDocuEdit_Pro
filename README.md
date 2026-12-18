@@ -1,8 +1,14 @@
-# PDFDocuEdit Pro V3.40.0
+# PDFDocuEdit Pro V3.41.0
 
 > Windows 日常開發／實測固定使用 `D:\Python_Project\PDFdocuEdit_Pro` 及 `.venv-dev`；啟動請用 `scripts\launch_dev.cmd`。[開發位置、環境及回退說明](docs/DEVELOPMENT_WORKSPACE.md)。
 
 **PDF Editing & Print Production Suite** — PDF Workspace 支援 PDF 編輯，Document Designer 支援 Mail Merge、PDF 套印及可覆核的生產工作流。Windows 版加入獨立 AFP Studio。文件及客戶資料在本機處理。
+
+## v3.41.0 — AFP Studio 狀態列
+
+- AFP Studio 沿用 PDF Viewer 嘅底欄設計，集中顯示檔名、容量、來源頁碼、縮放、頁面尺寸同工作狀態。窄窗可停喺檔名查閱完整尺寸。
+- 喺底欄 **Fit** 旁切換 **Logical Pages** 同 **Sheet Preview**。預覽上方一行保留實際 DPI、預覽警告、**CALL TRAY** 同 **Findings**。
+- 工作進度跟所屬分頁顯示，長時間工作可喺進度列取消。Windows x64 Managed Launcher 可用 **Check for Updates** 升級。 [發布說明](docs/RELEASE_NOTES_3.41.0.md)
 
 ## v3.40.0 — AFP 工程工具及 Document Designer
 

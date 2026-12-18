@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, Qt, pyqtSignal
 from PyQt6.QtGui import QAction, QIntValidator
 from PyQt6.QtWidgets import (
     QComboBox,
@@ -37,7 +37,7 @@ class BottomBar(QWidget):
     rotatePagesRequested = pyqtSignal()
     rotateBoxRequested = pyqtSignal(int)
 
-    def __init__(self, parent=None, *, preview_only: bool = False):
+    def __init__(self, parent=None, *, preview_only: bool = False, preview_layouts=()):
         super().__init__(parent)
         self._preview_only = preview_only
         self.setObjectName("statusBar")
@@ -58,10 +58,14 @@ class BottomBar(QWidget):
             return line
 
         self._file = QLabel("No document")
+        self._file.setTextFormat(Qt.TextFormat.PlainText)
         self._file.setObjectName("fileInfo")
         self._file.setMinimumWidth(60)
         self._file_full = "No document"
-        layout.addWidget(self._file, 1)
+        self._capacity = ""
+        if preview_only:
+            self._file.installEventFilter(self)
+        layout.addWidget(self._file, 3 if preview_only else 1)
         layout.addWidget(separator())
         layout.addSpacing(S.XS)
 
@@ -140,7 +144,7 @@ class BottomBar(QWidget):
         fit_menu.addAction(actual)
         self._fit.setMenu(fit_menu)
         layout.addWidget(self._fit)
-        if not preview_only:
+        if not preview_only or preview_layouts:
             layout.addWidget(separator())
             layout.addSpacing(S.XS)
 
@@ -182,13 +186,15 @@ class BottomBar(QWidget):
 
         self._layout = QComboBox()
         self._layout.setObjectName("layoutSelector")
-        self._layout.setAccessibleName("Page layout")
-        self._layout.setToolTip("Page layout")
+        layout_label = "Page view" if preview_layouts else "Page layout"
+        self._layout.setAccessibleName(layout_label)
+        self._layout.setToolTip(layout_label)
         self._layout.setMinimumContentsLength(12)
         self._layout.setMinimumWidth(112)
-        self._layout.addItem("Single", "single")
-        self._layout.addItem("Continuous", "continuous")
-        self._layout.addItem("Facing", "facing")
+        for label, value in preview_layouts or (
+            ("Single", "single"), ("Continuous", "continuous"), ("Facing", "facing"),
+        ):
+            self._layout.addItem(label, value)
         self._layout.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToContentsOnFirstShow
         )
@@ -209,6 +215,7 @@ class BottomBar(QWidget):
         layout.addWidget(self._size_separator)
         layout.addSpacing(S.XS)
         self._status = QLabel("Ready")
+        self._status.setTextFormat(Qt.TextFormat.PlainText)
         self._status.setObjectName("pageInfo")
         self._status.setFixedWidth(180)
         self._status.setAlignment(
@@ -219,7 +226,7 @@ class BottomBar(QWidget):
         layout.addWidget(self._status)
         if preview_only:
             self._rotate.hide()
-            self._layout.hide()
+            self._layout.setVisible(bool(preview_layouts))
         # Explicit per-item alignment avoids style-dependent vertical fill;
         # separators, 28 px fields and 32 px icon buttons share one centre.
         for index in range(layout.count()):
@@ -293,11 +300,26 @@ class BottomBar(QWidget):
         """Elide long filenames instead of clipping them at the label edge."""
         metrics = self._file.fontMetrics()
         width = max(40, self._file.width() - 8)
-        self._file.setText(
-            metrics.elidedText(
-                self._file_full, Qt.TextElideMode.ElideMiddle, width
-            )
-        )
+        suffix = f" · {self._capacity}" if self._capacity else ""
+        if metrics.horizontalAdvance(suffix) + 36 > width:
+            suffix = ""
+        self._file.setText(metrics.elidedText(
+            self._file_full, Qt.TextElideMode.ElideMiddle, width - metrics.horizontalAdvance(suffix)
+        ) + suffix)
+
+    def set_preview_info(self, name: str, capacity: str, details: str, dimensions: str) -> None:
+        """Update read-only metadata independently of page/zoom editing."""
+        self._file_full, self._capacity = name, capacity
+        self._file.setToolTip(details)
+        self._size.setText(dimensions)
+        self._size.setToolTip(dimensions)
+        self._elide_file_info()
+
+    def eventFilter(self, obj, event):
+        # Qt settles child widths after the responsive controls change visibility.
+        if event.type() == QEvent.Type.Resize and obj is self._file:
+            self._elide_file_info()
+        return super().eventFilter(obj, event)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -309,14 +331,16 @@ class BottomBar(QWidget):
         self.layout().setContentsMargins(4 if width < 760 else S.MD, 0, 4 if width < 760 else S.MD, 0)
         self.layout().setSpacing(2 if width < 760 else S.XS)
         compact = width < 1160
-        self._zoom_out.setVisible(self._preview_only or width >= 760)
-        self._zoom_in.setVisible(self._preview_only or width >= 760)
+        self._zoom_out.setVisible(width >= 760)
+        self._zoom_in.setVisible(width >= 760)
         self._slider.setVisible(width >= 1000)
-        self._status.setVisible(not self._preview_only and width >= 900)
-        self._file.setVisible(self._preview_only or width >= 760)
-        self._size.setVisible(not self._preview_only and not compact)
-        self._size_separator.setVisible(not self._preview_only and not compact)
+        self._status.setVisible(self._preview_only or width >= 900)
+        self._file.setVisible(width >= 760)
+        self._size.setVisible(not compact)
+        self._size_separator.setVisible(not compact)
         status_width = 128 if compact else 180
+        if self._preview_only and width >= 900:
+            status_width = max(status_width, self._status.fontMetrics().horizontalAdvance("Rendering 100%") + 12)
         if self._status.width() != status_width:
             self._status.setFixedWidth(status_width)
 

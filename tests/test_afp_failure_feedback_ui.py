@@ -31,7 +31,7 @@ def test_render_failure_survives_later_summary(window, tmp_path, failure):
     pane._received('statistics', stats)
     assert not pane.preview.has_image
     assert 'unavailable' in ' '.join(item.toPlainText() for item in pane.preview.scene().items()).lower()
-    assert 'preview' in pane.status.text().lower() and 'unavailable' in pane.status.text().lower()
+    assert 'preview' in host.bottom_bar._status.toolTip().lower() and 'unavailable' in host.bottom_bar._status.toolTip().lower()
 
 
 def test_failed_refinement_keeps_current_image_and_ignores_old_navigation_errors(window, tmp_path):

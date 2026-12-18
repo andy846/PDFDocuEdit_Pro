@@ -178,6 +178,23 @@ def global_style() -> str:
             border-radius: 0;
             margin: 0;
         }}
+        QWidget#afpPreviewInfo {{
+            background: {c['bg_surface']};
+            border-bottom: 1px solid {c['separator']};
+        }}
+        QLabel#afpFidelity {{ color: {c['text_secondary']}; font-weight: {F.MEDIUM}; }}
+        QLabel#afpFidelity[level="warning"] {{ color: {c['warning']}; }}
+        QLabel#afpFidelity[level="error"] {{ color: {c['error']}; }}
+        QWidget#afpPreviewInfo QToolButton {{
+            color: {c['primary']};
+            padding: 2px {S.SM}px;
+            border: 1px solid transparent;
+            border-radius: {R.SM}px;
+        }}
+        QWidget#afpPreviewInfo QToolButton:hover, QWidget#afpPreviewInfo QToolButton:focus {{
+            background: {c['primary_soft']};
+            border-color: {c['primary']};
+        }}
         QFrame#commandDivider {{
             color: {c['separator']};
             min-width: 1px;

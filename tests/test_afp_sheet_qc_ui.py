@@ -9,7 +9,7 @@ def test_sheet_columns_keep_front_on_left_when_source_is_back(qt_application):
     from afp.sheet_ui import SheetCanvas
 
     sheet = SheetCanvas(ImageCache())
-    sheet.mode.setCurrentIndex(1)
+    sheet.set_active(True)
     sheet.show_pair({"mode": "duplex-long-edge", "front": 3, "back": 4, "page": 4,
                      "sheet": 2, "front_media": {"stock": "White"}, "back_media": {}})
     assert sheet.sides.indexOf(sheet.companion_column) == 0

@@ -29,10 +29,10 @@ class DirectPrint(QObject):
 
     def start(self):
         if self.session.state != "ready":
-            self.pane.print_status.setText("Waiting for the current AFP task…")
+            self.pane.task_bar.progress(None, "Waiting for the current AFP task…")
             return
         self.phase = "render"
-        self.pane.print_status.setText("Preparing AFP pages for printing…")
+        self.pane.task_bar.progress(None, "Preparing AFP pages for printing…")
         count = self.session.handle["page_count"]
         self.source_pages = tuple(self.details.pop("pages"))
         self.expected = len(self.source_pages)
@@ -71,7 +71,7 @@ class DirectPrint(QObject):
         elif operation == "print_pdf_render":
             self.reference = data.get("artifact")
             self.phase = "verify"
-            self.pane.print_status.setText("Checking rendered AFP pages…")
+            self.pane.task_bar.progress(None, "Checking rendered AFP pages…")
             self.session.supervisor.pool.start(_Background(lambda: self._verify(data), self._verified, self))
 
     def _verified(self, path, error):
@@ -91,12 +91,12 @@ class DirectPrint(QObject):
         self.controller.progress.connect(self.progress)
         self.controller.file_finished.connect(self._file_finished)
         self.controller.finished.connect(self._print_finished)
-        self.pane.print_status.setText("Preparing AFP print job…")
+        self.pane.task_bar.progress(None, "Preparing AFP print job…")
 
     def progress(self, _key, page, total):
         if total and not self.cancel_requested.is_set():
             unit = "sides" if self.details.get("banner_sheet") else "pages"
-            self.pane.print_status.setText(f"Sending AFP {unit} to printer · {page:,} / {total:,}")
+            self.pane.task_bar.progress(page / total, f"Sending AFP {unit} to printer · {page:,} / {total:,}")
 
     def _file_finished(self, _key, status, message):
         if status in {"failed", "skipped"}:
@@ -120,7 +120,7 @@ class DirectPrint(QObject):
 
     def cancel(self):
         self.cancel_requested.set()
-        self.pane.print_status.setText("Cancelling AFP print…")
+        self.pane.task_bar.cancelling_now()
         if self.phase == "waiting":
             self.finish()
         elif self.phase == "render":
@@ -138,5 +138,5 @@ class DirectPrint(QObject):
             message = "AFP print failed · " + error
         else:
             message = f"AFP sent to printer · {self.expected:,} {'page' if self.expected == 1 else 'pages'}"
-        self.pane.print_status.setText(message)
+        self.pane.set_status(message)
         self.finished.emit(self)

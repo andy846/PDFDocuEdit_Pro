@@ -18,7 +18,7 @@ def test_export_explains_protected_hardlink_and_allows_retry(window, tmp_path):
     wait_for(lambda: pane.report_target is None and not host.exports and not pane.pending)
     assert source.read_bytes() == original
     assert alias.samefile(source)
-    status = pane.status.text().lower()
+    status = pane.status.lower()
     assert "open afp source" in status
     assert "different filename" in status
     assert str(tmp_path).lower() not in status

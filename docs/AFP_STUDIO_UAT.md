@@ -50,10 +50,16 @@ Windows 原生 Qt 實測及 Microsoft Excel 唯讀驗證已完成。8,000 頁、
 ### 文件群組、資源、紙張及 QC
 
 1. 左欄 **Pages／Document Groups** 切換來源頁清單及群組樹。展開節點才載入子項。群組可右擊跳首尾頁。**Ctrl+F → AFP index** 內嘅 **Exact TLE name／Exact TLE value** 可分別或同時使用。名稱不分大小寫，值按完整字串比對，保留前置零及重複命中。點有已核對來源頁嘅結果，會打開群組樹並選取該頁。
-2. 畫布上方嘅當頁摘要顯示群組同頁段、**Medium Map、CALL TRAY** 及 **Profile Tray**。按 **CALL TRAY details** 查原始位移及選擇器證據。Media 表格嘅篩選獨立運作。
+2. 畫布上方一行顯示預覽 DPI、可信程度、群組、Medium Map 同來源紙匣選擇器。滑鼠停喺摘要可查群組頁段同 Profile Tray。按 **CALL TRAY** 查原始位移及選擇器證據，有預覽問題時按 **Findings** 查詳情。底欄 **Ready** 只表示工作完成，預覽仍須另作生產驗收。
 3. **Resources** 可查整份文件或目前頁連無頁碼嘅問題。按 Enter 或雙擊有已知宣告頁嘅項目跳到該頁。當頁 **Preview Findings** 雙擊可切去資源證據。核對 **Evidence** 同 **Source byte**，區分檔內宣告、Profile 記錄同畫面已觀察到嘅異常。
-4. **Sheet Preview** 依來源證據展示正面／背面。首版只配對已核實單一文件、同一 Medium Map、單份紙張同預設一版一頁嘅組合。支援生效 Medium Map 內嘅零位移 PGP Format 1。其他放置證據、N-up、重複或切換 Medium Map 等會退回 **Logical Pages** 並顯示原因。奇數尾頁會標示背面沒有來源頁。頁碼仍係來源頁。
+4. 喺底欄 **Fit** 旁由 **Logical Pages** 切換到 **Sheet Preview**，按來源證據展示正面／背面。首版只配對已核實單一文件、同一 Medium Map、單份紙張同預設一版一頁嘅組合。支援生效 Medium Map 內嘅零位移 PGP Format 1。其他放置證據、N-up、重複或切換 Medium Map 等會退回 **Logical Pages** 並顯示原因。奇數尾頁會標示背面沒有來源頁。頁碼仍係來源頁。
 5. 右擊有內容嘅預覽，選 **Copy Preview Region**，框好後按 **Copy 300 DPI PNG** 或 **Copy coordinates**。正反面均可各自框選。座標由來源頁左上角起計。Esc、換頁或切換分頁會清除選區。300 DPI 超出現有頁面限制時會提示，資料省略嘅預覽需要確認後才複製。
+
+### 狀態列驗收
+
+1. 分別喺深淺色同窄窗開兩份不同大小嘅 AFP。確認底欄檔名、容量、來源頁序、縮放及尺寸跟目前分頁更新。窄窗收起尺寸時，滑鼠停喺檔名可查完整資料。
+2. 搜尋期間切換分頁，確認背景進度唔會改動目前輸入嘅頁碼。切返原分頁取消長時間工作，核對進度列收起。測試列印時亦要核對取消同完成訊息。
+3. 關閉最後一份 AFP 後確認歡迎頁冇文件狀態列。切返 PDF Workspace 應保留原本嘅旋轉同版面選項。
 
 ### 大檔合成測試
 

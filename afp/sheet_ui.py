@@ -1,6 +1,6 @@
 """Side-by-side views of verified source sides."""
-from PyQt6.QtCore import QSignalBlocker, Qt, pyqtSignal
-from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from .renderer import Preview
 
@@ -16,21 +16,14 @@ class SheetCanvas(QWidget):
         self.companion = Preview(cache=cache)
         self.primary_column, self.primary_label = self._column(self.primary)
         self.companion_column, self.companion_label = self._column(self.companion)
-        self.mode = QComboBox()
-        self.mode.setAccessibleName("AFP page view")
-        self.mode.addItems(("Logical Pages", "Sheet Preview"))
-        self.mode.setEnabled(False)
-        self.mode.currentIndexChanged.connect(self.modeChanged)
+        self.active = False
         self.notice = QLabel()
         self.notice.setTextFormat(Qt.TextFormat.PlainText)
         self.notice.setWordWrap(True)
         self.notice.hide()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        controls = QHBoxLayout()
-        controls.addWidget(self.mode)
-        controls.addWidget(self.notice, 1)
-        layout.addLayout(controls)
+        layout.addWidget(self.notice)
         self.sides = QHBoxLayout()
         self.sides.addWidget(self.primary_column, 1)
         self.sides.addWidget(self.companion_column, 1)
@@ -49,9 +42,10 @@ class SheetCanvas(QWidget):
         layout.addWidget(view, 1)
         return column, label
 
-    @property
-    def active(self):
-        return bool(self.mode.currentIndex())
+    def set_active(self, active):
+        if self.active != active:
+            self.active = active
+            self.modeChanged.emit()
 
     def _notice(self, text):
         self.notice.setText(text)
@@ -67,8 +61,7 @@ class SheetCanvas(QWidget):
         self._notice(text)
 
     def unavailable(self, reason):
-        with QSignalBlocker(self.mode):
-            self.mode.setCurrentIndex(0)
+        self.active = False
         self.reset(reason)
 
     @staticmethod

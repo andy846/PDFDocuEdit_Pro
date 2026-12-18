@@ -25,6 +25,13 @@ is a separate Windows workspace for AFP inspection and conversion. Documents
 and customer data are processed locally. The current production distribution
 supports Windows x64, with an account-enabled Apple Silicon Mac testing build (not Apple notarized).
 
+## New in v3.41.0 — AFP Studio status bar
+
+- The bottom bar follows PDF Workspace and shows the file name, file size, source page number, zoom, page dimensions and work status. In a narrow window, hover over the file name for the page dimensions.
+- Use the page view menu beside **Fit** to switch between **Logical Pages** and **Sheet Preview**.
+- The line above the preview shows the actual render DPI and any preview warnings. Open **CALL TRAY** for the source tray details, or **Findings** to inspect a preview warning.
+- Progress follows the selected AFP tab. Use **Cancel** on the progress bar to stop a long-running task. **Ready** means the current work is complete. For print production, validate the output separately.
+
 ## New in v3.40.0 — AFP Engineering and Document Designer
 
 * AFP Studio opens with a welcome page. Its title bar follows PDF Workspace
